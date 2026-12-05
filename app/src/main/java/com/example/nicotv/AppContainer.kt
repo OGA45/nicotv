@@ -50,6 +50,7 @@ class AppContainer(context: Context) {
 
     val authRepository by lazy { AuthRepository(api, cookieStore) }
     val videoRepository by lazy { VideoRepository(api, authRepository) }
+    val uploaderRepository by lazy { com.example.nicotv.data.repo.UploaderRepository(api) }
     val userRepository by lazy { UserRepository(api, onUnauthorized = authRepository::onUnauthorized) }
 
     private object NicoHeadersInterceptor : Interceptor {

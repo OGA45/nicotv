@@ -17,6 +17,8 @@ import com.example.nicotv.ui.library.WatchLaterScreen
 import com.example.nicotv.ui.login.LoginScreen
 import com.example.nicotv.ui.player.PlayerScreen
 import com.example.nicotv.ui.search.SearchScreen
+import com.example.nicotv.ui.uploader.UploaderScreen
+import com.example.nicotv.data.model.OwnerType
 import com.example.nicotv.ui.settings.SettingsScreen
 
 @Composable
@@ -68,7 +70,24 @@ fun NicoNavGraph() {
             arguments = listOf(navArgument("videoId") { type = NavType.StringType }),
         ) { entry ->
             val id = entry.arguments?.getString("videoId").orEmpty()
-            DetailScreen(videoId = id, onPlay = { nav.navigate(Routes.player(id)) })
+            DetailScreen(
+                videoId = id,
+                onPlay = { nav.navigate(Routes.player(id)) },
+                onOpenUploader = { owner -> owner.id?.let { nav.navigate(Routes.uploader(owner.type, it)) } },
+            )
+        }
+        composable(
+            Routes.UPLOADER,
+            arguments = listOf(
+                navArgument("type") { type = NavType.StringType },
+                navArgument("id") { type = NavType.StringType },
+            ),
+        ) { entry ->
+            UploaderScreen(
+                type = OwnerType.fromRouteKey(entry.arguments?.getString("type")),
+                id = entry.arguments?.getString("id").orEmpty(),
+                onVideoClick = openVideo,
+            )
         }
         composable(
             Routes.PLAYER,

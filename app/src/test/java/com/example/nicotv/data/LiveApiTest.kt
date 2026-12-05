@@ -120,4 +120,53 @@ class LiveApiTest {
             assertTrue(e.message!!.isNotBlank())
         }
     }
+
+    @Test
+    fun uploaderPages() = runBlocking {
+        val uploaders = com.example.nicotv.data.repo.UploaderRepository(api)
+
+        // Pick a real user and a real channel from today's rankings (sequential requests).
+        val all = api.ranking("all", "24h").data!!.items
+        val user = all.mapNotNull { it.owner }.first { it.id?.all(Char::isDigit) == true }
+        Thread.sleep(500)
+        val anime = api.ranking("anime", "24h").data!!.items
+        val channel = anime.mapNotNull { it.owner }.first { it.id?.startsWith("ch") == true }
+        println("user=${user.id} ${user.name} channel=${channel.id} ${channel.name}")
+        Thread.sleep(500)
+
+        // channel video -> watch data carries `channel` instead of `owner`
+        val cv = anime.first { it.owner?.id == channel.id }
+        val watch = videos.watch(cv.id!!)
+        println("watch ${cv.id}: owner=${watch.owner}")
+        assertEquals(com.example.nicotv.data.model.OwnerType.Channel, watch.owner?.type)
+        assertEquals(channel.id, watch.owner?.id)
+        Thread.sleep(500)
+
+        // user profile
+        val profile = uploaders.userProfile(user.id!!)
+        println("profile: $profile")
+        assertEquals(user.id, profile.id)
+        assertTrue(profile.name.isNotBlank())
+        Thread.sleep(500)
+
+        // user videos: newest first, 2nd page, and another sort
+        val p1 = uploaders.userVideos(user.id!!, com.example.nicotv.data.model.UploaderSort.Newest, 1, 10)
+        println("user videos: total=${p1.totalCount} hasNext=${p1.hasNext} first=${p1.items.firstOrNull()?.title}")
+        assertTrue(p1.items.isNotEmpty())
+        assertTrue((p1.totalCount ?: 0) >= p1.items.size)
+        assertTrue(p1.items.zipWithNext().all { (a, b) -> (a.registeredAt ?: "") >= (b.registeredAt ?: "") })
+        assertTrue(p1.items.all { it.ownerId == user.id })
+        Thread.sleep(500)
+        val p2 = uploaders.userVideos(user.id!!, com.example.nicotv.data.model.UploaderSort.MostViewed, 2, 10)
+        assertTrue(p2.items.zipWithNext().all { (a, b) -> a.viewCount >= b.viewCount })
+        Thread.sleep(500)
+
+        // channel videos (HTML list page; ch id redirects to the slug URL)
+        val c1 = uploaders.channelVideos(channel.id!!, com.example.nicotv.data.model.UploaderSort.Newest, 1)
+        println("channel: ${c1.profile} items=${c1.page.items.size} total=${c1.page.totalCount} hasNext=${c1.page.hasNext} first=${c1.page.items.firstOrNull()}")
+        assertEquals(channel.name, c1.profile?.name)
+        assertTrue(c1.page.items.isNotEmpty())
+        assertTrue(c1.page.items.any { it.id == cv.id })
+        assertTrue(c1.page.items.all { it.thumbnailUrl != null && it.title.isNotBlank() })
+    }
 }

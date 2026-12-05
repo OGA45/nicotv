@@ -64,7 +64,44 @@ data class UserProfile(
     val iconUrl: String?,
 )
 
-data class Owner(val id: String?, val name: String, val iconUrl: String?)
+enum class OwnerType(val routeKey: String) {
+    User("user"),
+    Channel("channel");
+
+    companion object {
+        fun fromRouteKey(key: String?): OwnerType = entries.firstOrNull { it.routeKey == key } ?: User
+    }
+}
+
+/** The uploader of a video: a user (numeric id) or a channel (`ch123...`). */
+data class Owner(
+    val id: String?,
+    val name: String,
+    val iconUrl: String?,
+    val type: OwnerType = OwnerType.User,
+)
+
+/** Header data of an uploader page. Counts are null when the source does not provide them. */
+data class UploaderProfile(
+    val type: OwnerType,
+    val id: String,
+    val name: String,
+    val iconUrl: String?,
+    /** Plain text (no HTML). */
+    val description: String,
+    val followerCount: Long? = null,
+    val videoCount: Int? = null,
+)
+
+/** One page of an uploader's videos; [profile] is only filled when the source returns it for free (channels). */
+data class UploaderVideos(val page: Page<VideoSummary>, val profile: UploaderProfile? = null)
+
+/** Sort orders of the uploader page. Keys: nvapi v3 users videos sortKey / ch.nicovideo.jp `sort` parameter. */
+enum class UploaderSort(val userSortKey: String, val channelSortKey: String, val label: String) {
+    Newest("registeredAt", "f", "新しい順"),
+    MostViewed("viewCount", "v", "再生数順"),
+    MostCommented("commentCount", "r", "コメント数順"),
+}
 
 /** One selectable video quality (from watch data media.domand.videos). */
 data class VideoQuality(

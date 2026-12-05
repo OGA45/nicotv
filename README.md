@@ -22,12 +22,25 @@ URL・ヘッダーの定義は [`NicoEndpoints.kt`](app/src/main/java/com/exampl
 | コメント | `POST {nvComment.server}/v1/threads`（例: `https://public.nvcomment.nicovideo.jp`） | 不要 |
 | ランキング | `GET https://nvapi.nicovideo.jp/v1/ranking/genre/{genre}?term=24h\|hour` | 不要 |
 | 検索 | `GET https://nvapi.nicovideo.jp/v2/search/video?keyword=…&sortKey=…` | 不要 |
+| 投稿者（ユーザー）のプロフィール | `GET https://nvapi.nicovideo.jp/v1/users/{id}` | 不要 |
+| 投稿者（ユーザー）の投稿動画 | `GET https://nvapi.nicovideo.jp/v3/users/{id}/videos?sortKey=registeredAt\|viewCount\|commentCount&sortOrder=desc&pageSize=…&page=…` | 不要 |
+| チャンネルの動画一覧 | `GET https://ch.nicovideo.jp/{channelId}/video?page=…&sort=f\|v\|r&order=d`（HTML を解析。JSON API はゲストでは使えない） | 不要 |
 | 自分の情報（ログイン確認） | `GET https://nvapi.nicovideo.jp/v1/users/me` | 必要 |
 | 視聴履歴 | `GET https://nvapi.nicovideo.jp/v2/users/me/watch/history?limit=…&cursor=…` | 必要 |
 | マイリスト一覧 | `GET https://nvapi.nicovideo.jp/v1/users/me/mylists` | 必要 |
 | マイリストの中身 | `GET https://nvapi.nicovideo.jp/v1/users/me/mylists/{id}` | 必要 |
 | あとで見る | `GET https://nvapi.nicovideo.jp/v1/users/me/watch-later` | 必要 |
 | ログイン画面（WebView で表示） | `https://account.nicovideo.jp/login?site=niconico` | — |
+
+### 投稿者ページの注意
+
+- 動画詳細の投稿者（アイコンと名前）から開く。ユーザー投稿動画の `data.owner` と、チャンネル動画（`so…`、公式アニメなど）の `data.channel` を区別している。
+- ユーザーの動画一覧に `hasNext` はない。`totalCount` から次ページの有無を計算している。範囲外のページは 200 で空配列。
+- チャンネルには、ゲストで使える JSON API がない（`/v1/channels/{id}/videos` は 401、`/v2`・`/v3` は 404）。そのため `ch.nicovideo.jp/{id}/video` の HTML（yt-dlp も同じ方法）から、ID・サムネイル・タイトル・再生数・コメント数・マイリスト数・長さ・投稿日を取り出している。HTML の構造が変わると壊れる（`ChannelPageParser` とそのテストを直す）。
+  - 1 ページ 20 件固定。範囲外のページは 404。チャンネル ID は投稿者のスラッグ URL にリダイレクトされる。
+  - 並び順は新しい順・再生数順・コメント数順のみ対応。
+  - 会員限定・有料の動画も一覧には出る（再生はできない）。いいね数と、チャンネルのフォロワー数は取得できない。
+- ユーザーのプロフィールにある説明は、`strippedDescription`（HTML なし）を使う。
 
 ### 再生の流れ
 

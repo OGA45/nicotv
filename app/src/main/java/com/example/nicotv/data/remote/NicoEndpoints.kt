@@ -119,6 +119,46 @@ object NicoEndpoints {
             .addQueryParameter("page", page.toString())
             .build()
 
+    /** Public profile of a user (guest OK). Same envelope as [meUrl]: data.user.{id,nickname,icons,strippedDescription,followerCount}. */
+    fun userProfileUrl(userId: String): HttpUrl =
+        "$NVAPI_BASE/v1/users/".toHttpUrl().newBuilder().addPathSegment(userId).build()
+
+    /**
+     * A user's uploads (guest OK). Verified 2026-12-05: data.{totalCount, items[{series, essential}]} (no hasNext:
+     * derive it from totalCount), pageSize up to 100, page past the end -> 200 with empty items, unknown user ->
+     * totalCount 0. sortKey: registeredAt | viewCount | commentCount (also likes/mylistCount ...), sortOrder desc.
+     * yt-dlp still uses /v2/ (same shape, slightly different totalCount); /v3/ is what the web client calls.
+     */
+    fun userVideosUrl(userId: String, sortKey: String, page: Int, pageSize: Int): HttpUrl =
+        "$NVAPI_BASE/v3/users/".toHttpUrl().newBuilder()
+            .addPathSegment(userId)
+            .addPathSegment("videos")
+            .addQueryParameter("sortKey", sortKey)
+            .addQueryParameter("sortOrder", "desc")
+            .addQueryParameter("pageSize", pageSize.toString())
+            .addQueryParameter("page", page.toString())
+            .build()
+
+    const val CHANNEL_BASE = "https://ch.nicovideo.jp"
+
+    /** Channel listings are fixed at 20 per page on ch.nicovideo.jp. */
+    const val CHANNEL_PAGE_SIZE = 20
+
+    /**
+     * A channel's video list. There is NO nvapi endpoint for guests (GET /v1/channels/{id}/videos answers 401,
+     * /v2 and /v3 404), so this is the HTML list page that yt-dlp also scrapes (see ChannelPageParser).
+     * `ch2650288` redirects to the channel's slug URL (OkHttp follows it). `sort`: f (new) | v (views) | r (comments),
+     * `order=d` descending; a page past the end is a 404.
+     */
+    fun channelVideosUrl(channelId: String, sort: String, page: Int): HttpUrl =
+        CHANNEL_BASE.toHttpUrl().newBuilder()
+            .addPathSegment(channelId)
+            .addPathSegment("video")
+            .addQueryParameter("page", page.toString())
+            .addQueryParameter("sort", sort)
+            .addQueryParameter("order", "d")
+            .build()
+
     /** Ranking genres (from GET /v2/genres on 2026-12-05) plus "all". key to Japanese label. */
     val RANKING_GENRES: List<Pair<String, String>> = listOf(
         "all" to "総合",

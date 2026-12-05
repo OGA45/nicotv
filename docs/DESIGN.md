@@ -54,7 +54,7 @@ app/src/main/java/com/example/nicotv/
     auth/AuthRepository.kt     [A] ログイン状態・user_session の保存/取得/ログアウト
     repo/*.kt                  [A] VideoRepository, UserRepository など
   ui/
-    NicoTvRoot.kt, nav/, theme/, home/, search/, library/, detail/, components/   [B1: UI]
+    NicoTvRoot.kt, nav/, theme/, home/, search/, library/, detail/, uploader/, components/   [B1: UI]
     player/                    [B2: プレイヤー + コメント描画]
     login/                     [B3: ログイン画面]
 ```
@@ -92,7 +92,16 @@ User-Agent は一般的なブラウザ UA を使う。ログイン中は Cookie 
    `threadKey` は期限付きなので、watch の取得ごとに取り直す。
 5. **ランキング**: `GET https://nvapi.nicovideo.jp/v1/ranking/genre/{genre}?term=24h|hour&_frontendId=6`（genre 例: `all`）
 6. **検索**: `GET https://nvapi.nicovideo.jp/v2/search/video?keyword=...&page=1&pageSize=32&sortKey=hot|registeredAt|viewCount&sortOrder=none|desc`
-7. **ログイン必須**（実装前に yt-dlp `yt_dlp/extractor/niconico.py` / kongyo2 `niconicojs` / tor4kichi `Hohoema` のソースで確認すること）
+7. **投稿者ページ**（2026-12-05 ゲストで確認済み。`UploaderRepository`）
+   - 投稿者の判別: watch の `data.owner`（ユーザー: `id` は数字、`nickname`、`iconUrl`）と `data.channel`（チャンネル: `id` は `ch123…`、`name`、`thumbnail.url`）。チャンネル動画（`so…`）は `owner` が null。ランキングなどの一覧は `owner.ownerType` / `owner.type` が `user` | `channel`。
+   - ユーザーのプロフィール: `GET https://nvapi.nicovideo.jp/v1/users/{id}` → `data.user.{id, nickname, icons.{small,large}, strippedDescription, description(HTML), followerCount}`。存在しない ID は 404。`/users/me` と同じ形なので DTO を共用。
+   - ユーザーの投稿動画: `GET https://nvapi.nicovideo.jp/v3/users/{id}/videos?sortKey=registeredAt|viewCount|commentCount&sortOrder=desc&pageSize=32&page=1` → `data.{totalCount, items[{series, essential:{…動画…}}]}`。pageSize は 100 まで確認。`hasNext` はなく、`page*pageSize < totalCount` で判断。範囲外のページは 200 で `items: []`、存在しないユーザーは `totalCount: 0`。yt-dlp は `/v2/` を使っていて同形（totalCount が少し違う）。
+   - チャンネルの動画: nvapi にゲスト向けの API はない（`/v1/channels/{id}/videos` は 401 UNAUTHORIZED、`/v1/channels/{id}` と `/v2`・`/v3` は 404）。`GET https://ch.nicovideo.jp/{channelId}/video?page=N&sort=f|v|r&order=d` の HTML を `ChannelPageParser` で解析する（yt-dlp の `NiconicoChannelIE` も同じ）。
+     - `og:site_name` = チャンネル名、`og:description`、`og:image`、`<span class="count"><var>N</var>件`（総数）、`<li><a class="watchLink" href=".../watch/so…">` 内にサムネイル・タイトル・長さ・説明・再生/コメント/マイリスト数・投稿日（`2026/12/05(土) 00:00`、JST）。
+     - 1 ページ 20 件固定。`page` が範囲外だと 404。`sort`: `f` 新しい順、`v` 再生数、`r` コメント数。
+     - ログイン時は会員限定の一覧が変わる可能性があるが、未確認（ログインなしで確認）。フォロワー数・いいね数は取れない。
+   - ユーザーが動画一覧を非公開にしている場合の挙動は確認できなかった（確認した 2 ユーザー・3 チャンネルはいずれも一覧を取得できた）。空なら「公開されている動画がありません」と表示する。
+8. **ログイン必須**（実装前に yt-dlp `yt_dlp/extractor/niconico.py` / kongyo2 `niconicojs` / tor4kichi `Hohoema` のソースで確認すること）
    - 視聴履歴: `GET https://nvapi.nicovideo.jp/v1/users/me/watch/history?page=1&pageSize=100`
    - マイリスト一覧: `GET https://nvapi.nicovideo.jp/v1/users/me/mylists`、中身: `GET .../v1/users/me/mylists/{id}?pageSize=100&page=1`（または `/v2/mylists/{id}`）
    - あとで見る: `GET https://nvapi.nicovideo.jp/v1/users/me/watch-later?pageSize=100&page=1`
@@ -110,7 +119,8 @@ User-Agent は一般的なブラウザ UA を使う。ログイン中は Cookie 
 - 左側にナビゲーションドロワー（tv-material `NavigationDrawer`）: ホーム / 検索 / 履歴 / マイリスト / あとで見る / 設定（ログイン・ログアウト）
 - ホーム: ランキング（総合 24 時間、総合毎時、主要ジャンル数個）をジャンルごとに横スクロールの行で表示
 - 動画カード: サムネイル、タイトル、再生数、コメント数、長さ、投稿日
-- 動画詳細: タイトル、投稿者、説明文（HTML を除去）、統計、「再生」ボタン → PlayerScreen
+- 動画詳細: タイトル、投稿者（アイコン＋名前のボタン → 投稿者ページ。投稿者不明ならボタンなし）、説明文（HTML を除去）、統計、「再生」ボタン（初期フォーカス）→ PlayerScreen
+- 投稿者ページ（`ui/uploader/`、ルート `uploader/{type}/{id}`、type は `user` | `channel`、id は `Uri.encode`）: アイコン・名前・フォロワー数・動画数・説明（最大 2 行）、並び替えチップ（新しい順 / 再生数順 / コメント数順）、`VideoGrid` / `PagedVideos` による動画グリッド。動画を選ぶと詳細へ進み、そこからまた別の投稿者ページへ進める（戻るは通常のバックスタック）。初期フォーカスは最初の動画、動画がなければ最初のチップ。並び替え後はフォーカスをチップに残す。ユーザーはプロフィール取得 → 動画一覧の順に直列で取得する。
 - 履歴・マイリスト・あとで見る: 未ログイン時は「ログインしてください」と LoginScreen への導線を表示
 - フォーカス時の拡大・枠線は tv-material に任せ、`focusRestorer` で行ごとにフォーカス位置を記憶する
 

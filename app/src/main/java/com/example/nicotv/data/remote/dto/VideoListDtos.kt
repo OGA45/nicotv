@@ -1,6 +1,8 @@
 package com.example.nicotv.data.remote.dto
 
 import com.example.nicotv.data.model.Mylist
+import com.example.nicotv.data.model.OwnerType
+import com.example.nicotv.data.model.UploaderProfile
 import com.example.nicotv.data.model.UserProfile
 import com.example.nicotv.data.model.VideoSummary
 import kotlinx.serialization.Serializable
@@ -89,6 +91,10 @@ data class MeUserDto(
     val nickname: String? = null,
     val isPremium: Boolean? = null,
     val icons: IconsDto? = null,
+    // Only filled by GET /v1/users/{id} (public profile), not by /users/me.
+    val description: String? = null,
+    val strippedDescription: String? = null,
+    val followerCount: Long? = null,
 )
 
 @Serializable
@@ -103,6 +109,37 @@ fun MeDataDto.toProfile(): UserProfile? {
         iconUrl = (user?.icons ?: icons)?.let { it.large ?: it.small },
     )
 }
+
+/** GET /v1/users/{id}: same envelope as /users/me, plus description / followerCount. Null if no id. */
+fun MeDataDto.toUploaderProfile(): UploaderProfile? {
+    val u = user ?: return null
+    val uid = u.id ?: return null
+    return UploaderProfile(
+        type = OwnerType.User,
+        id = uid,
+        name = u.nickname.orEmpty(),
+        iconUrl = u.icons?.let { it.large ?: it.small },
+        description = u.strippedDescription?.trim()
+            ?: u.description?.let { stripTags(it) }.orEmpty(),
+        followerCount = u.followerCount,
+    )
+}
+
+private fun stripTags(html: String): String =
+    html.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n").replace(Regex("<[^>]*>"), "").trim()
+
+// ---- user videos (v3): data: { totalCount, items: [{ series, essential: {...video...} }] } ----
+@Serializable
+data class UserVideosResponse(val data: UserVideosDataDto? = null)
+
+@Serializable
+data class UserVideosDataDto(
+    val totalCount: Int? = null,
+    val items: List<EssentialWrapperDto> = emptyList(),
+)
+
+@Serializable
+data class EssentialWrapperDto(val essential: VideoItemDto? = null)
 
 // ---- watch history (v2): data: { items: [{itemId, viewedAt, video}], nextCursor } ----
 @Serializable

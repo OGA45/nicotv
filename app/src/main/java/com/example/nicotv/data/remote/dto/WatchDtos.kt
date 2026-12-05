@@ -2,6 +2,7 @@ package com.example.nicotv.data.remote.dto
 
 import com.example.nicotv.data.model.AudioQuality
 import com.example.nicotv.data.model.Owner
+import com.example.nicotv.data.model.OwnerType
 import com.example.nicotv.data.model.VideoQuality
 import com.example.nicotv.data.model.WatchData
 import kotlinx.serialization.Serializable
@@ -18,6 +19,7 @@ data class WatchDataDto(
     val client: WatchClientDto? = null,
     val comment: WatchCommentDto? = null,
     val owner: WatchOwnerDto? = null,
+    val channel: WatchChannelDto? = null,
     val tag: WatchTagDto? = null,
     val okReason: String? = null,
     val reasonCode: String? = null,
@@ -83,6 +85,17 @@ data class WatchOwnerDto(
     val iconUrl: String? = null,
 )
 
+/** `data.channel` of channel videos (`so…` ids); `data.owner` is null for those. */
+@Serializable
+data class WatchChannelDto(
+    @Serializable(with = FlexStringSerializer::class) val id: String? = null,
+    val name: String? = null,
+    val thumbnail: WatchChannelThumbnailDto? = null,
+)
+
+@Serializable
+data class WatchChannelThumbnailDto(val url: String? = null, val smallUrl: String? = null)
+
 @Serializable
 data class WatchTagDto(val items: List<TagItemDto> = emptyList())
 
@@ -124,7 +137,7 @@ fun WatchDataDto.toWatchData(requestedId: String): WatchData? {
         mylistCount = v?.count?.mylist ?: 0,
         likeCount = v?.count?.like ?: 0,
         registeredAt = v?.registeredAt,
-        owner = owner?.let { Owner(it.id, it.nickname.orEmpty(), it.iconUrl) },
+        owner = toOwner(),
         tags = tag?.items?.mapNotNull { it.name }.orEmpty(),
         videoQualities = videos,
         audioQualities = audios,
@@ -136,6 +149,13 @@ fun WatchDataDto.toWatchData(requestedId: String): WatchData? {
         commentThreadKey = comment?.nvComment?.threadKey,
         commentParams = comment?.nvComment?.params,
     )
+}
+
+/** User uploads carry `owner`, channel videos carry `channel`. Null when neither (or no id) is present. */
+private fun WatchDataDto.toOwner(): Owner? {
+    owner?.let { return Owner(it.id, it.nickname.orEmpty(), it.iconUrl, OwnerType.User) }
+    channel?.let { return Owner(it.id, it.name.orEmpty(), it.thumbnail?.url ?: it.thumbnail?.smallUrl, OwnerType.Channel) }
+    return null
 }
 
 // ---- access-rights: { meta:{status:201}, data:{ contentUrl, ... } } ----

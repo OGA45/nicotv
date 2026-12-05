@@ -13,6 +13,7 @@ import com.example.nicotv.data.remote.dto.MylistsResponse
 import com.example.nicotv.data.remote.dto.NicoJson
 import com.example.nicotv.data.remote.dto.RankingResponse
 import com.example.nicotv.data.remote.dto.SearchResponse
+import com.example.nicotv.data.remote.dto.UserVideosResponse
 import com.example.nicotv.data.remote.dto.WatchLaterResponse
 import com.example.nicotv.data.remote.dto.WatchResponse
 import kotlinx.coroutines.CancellationException
@@ -50,6 +51,18 @@ class NicoApi(private val client: OkHttpClient) {
 
     suspend fun search(keyword: String, sortKey: String, sortOrder: String, page: Int, pageSize: Int): SearchResponse =
         getJson(NicoEndpoints.searchUrl(keyword, sortKey, sortOrder, page, pageSize))
+
+    /** GET /v1/users/{id}: public profile (same shape as [me]). */
+    suspend fun userProfile(userId: String): MeResponse = getJson(NicoEndpoints.userProfileUrl(userId))
+
+    suspend fun userVideos(userId: String, sortKey: String, page: Int, pageSize: Int): UserVideosResponse =
+        getJson(NicoEndpoints.userVideosUrl(userId, sortKey, page, pageSize))
+
+    /** HTML of a ch.nicovideo.jp video list page (parse with ChannelPageParser). */
+    suspend fun channelVideosHtml(channelId: String, sort: String, page: Int): String =
+        withHttp(Request.Builder().url(NicoEndpoints.channelVideosUrl(channelId, sort, page)).get().build()) { res ->
+            res.body.string()
+        }
 
     /** v3 when [loggedIn] else v3_guest. Throws VideoUnavailable for 4xx bodies that carry a reasonCode. */
     suspend fun watch(videoId: String, loggedIn: Boolean): WatchResponse =
