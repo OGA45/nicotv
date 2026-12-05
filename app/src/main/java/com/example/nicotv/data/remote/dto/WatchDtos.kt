@@ -128,9 +128,8 @@ fun WatchDataDto.toWatchData(requestedId: String): WatchData? {
         tags = tag?.items?.mapNotNull { it.name }.orEmpty(),
         videoQualities = videos,
         audioQualities = audios,
-        // `videos` is ascending by qualityLevel: pick the best available <= 720p, else the best available.
-        defaultVideoQualityId = (videos.lastOrNull { it.isAvailable && it.height in 1..720 }
-            ?: videos.lastOrNull { it.isAvailable })?.id,
+        // `videos` is ascending by qualityLevel: default to the best available quality.
+        defaultVideoQualityId = videos.lastOrNull { it.isAvailable }?.id,
         accessRightKey = key,
         watchTrackId = client?.watchTrackId.orEmpty(),
         commentServer = comment?.nvComment?.server,

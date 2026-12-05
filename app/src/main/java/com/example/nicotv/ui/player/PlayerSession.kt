@@ -269,14 +269,8 @@ class PlayerSession(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
         )
 
-        /** Highest available quality whose height is <= 720 (guests get <= 720p; the TV SoC is weak). */
-        fun defaultQuality(w: WatchData): VideoQuality? {
-            val available = w.availableVideoQualities
-            return available.filter { heightOf(it) in 1..720 }.maxByOrNull { it.qualityLevel }
-                ?: available.minByOrNull { it.qualityLevel }
-        }
-
-        fun heightOf(q: VideoQuality): Int =
-            if (q.height > 0) q.height else Regex("""(\d+)p""").find(q.label + " " + q.id)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        /** Highest available quality (1080p for premium accounts, otherwise up to 720p). */
+        fun defaultQuality(w: WatchData): VideoQuality? =
+            w.availableVideoQualities.maxByOrNull { it.qualityLevel }
     }
 }

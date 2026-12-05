@@ -60,7 +60,7 @@ class VideoRepository(
     /**
      * Requests playback rights and returns the master m3u8 URL. Side effect: `domand_bid` lands in the shared
      * cookie jar, which the HLS key request needs (use the shared OkHttpClient for Media3).
-     * [videoQualityId] defaults to [WatchData.defaultVideoQualityId] (highest available, at most 720p when possible); the audio is the best
+     * [videoQualityId] defaults to [WatchData.defaultVideoQualityId] (highest available); the audio is the best
      * available audio track.
      */
     suspend fun createHlsUrl(watch: WatchData, videoQualityId: String? = null): String {
