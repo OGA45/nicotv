@@ -1,0 +1,74 @@
+package com.example.nicotv
+
+import android.content.Context
+import com.example.nicotv.data.auth.AuthRepository
+import com.example.nicotv.data.auth.CookieStore
+import com.example.nicotv.data.auth.PrefsCookiePersistence
+import com.example.nicotv.data.remote.NicoApi
+import com.example.nicotv.data.remote.NicoEndpoints
+import com.example.nicotv.data.repo.UserRepository
+import com.example.nicotv.data.repo.VideoRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+/**
+ * Hand-written DI root. Get it from any composable with
+ * `(LocalContext.current.applicationContext as NicoTvApp).container`.
+ */
+class AppContainer(context: Context) {
+
+    /** Process-wide scope for work that must outlive screens (e.g. startup auth refresh). */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** Persistent cookie jar (user_session, domand_bid, nicosid, ...). */
+    val cookieStore = CookieStore(PrefsCookiePersistence(context)).also { store ->
+        // Load persisted cookies off the main thread; any early access just blocks on the same lock.
+        appScope.launch(Dispatchers.IO) { store.preload() }
+    }
+
+    /**
+     * THE shared client: cookie jar + browser User-Agent + X-Frontend-Id/Version on nicovideo.jp API hosts.
+     * Reuse it for Media3 (`OkHttpDataSource.Factory(container.okHttpClient)`) and Coil (already wired in NicoTvApp).
+     * Derive variants with `okHttpClient.newBuilder()` (shares pool/dispatcher/cookies).
+     */
+    val okHttpClient: OkHttpClient by lazy { buildClient() }
+
+    private fun buildClient(): OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(cookieStore)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .addInterceptor(NicoHeadersInterceptor)
+        .build()
+
+    val api by lazy { NicoApi(okHttpClient) }
+
+    val authRepository by lazy { AuthRepository(api, cookieStore) }
+    val videoRepository by lazy { VideoRepository(api, authRepository) }
+    val userRepository by lazy { UserRepository(api, onUnauthorized = authRepository::onUnauthorized) }
+
+    private object NicoHeadersInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): okhttp3.Response {
+            val req = chain.request()
+            val b = req.newBuilder()
+            if (req.header("User-Agent") == null) b.header("User-Agent", NicoEndpoints.USER_AGENT)
+            if (NicoEndpoints.isApiHost(req.url.host)) {
+                if (req.header(NicoEndpoints.HEADER_FRONTEND_ID) == null) {
+                    b.header(NicoEndpoints.HEADER_FRONTEND_ID, NicoEndpoints.FRONTEND_ID)
+                }
+                if (req.header(NicoEndpoints.HEADER_FRONTEND_VERSION) == null) {
+                    b.header(NicoEndpoints.HEADER_FRONTEND_VERSION, NicoEndpoints.FRONTEND_VERSION)
+                }
+                if (req.header("Accept-Language") == null) {
+                    b.header("Accept-Language", NicoEndpoints.ACCEPT_LANGUAGE)
+                }
+            }
+            return chain.proceed(b.build())
+        }
+    }
+}

@@ -1,0 +1,282 @@
+package com.example.nicotv.ui.player
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import com.example.nicotv.AppContainer
+import com.example.nicotv.BuildConfig
+import com.example.nicotv.data.model.Comment
+import com.example.nicotv.data.model.NicoException
+import com.example.nicotv.data.model.VideoQuality
+import com.example.nicotv.data.model.WatchData
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import okhttp3.Call
+import okhttp3.Interceptor
+
+private const val TAG = "NicoPlayer"
+
+/**
+ * Owns the ExoPlayer and the watch → access-rights → prepare flow for one video. Created per PlayerScreen
+ * (remember(videoId)) and [release]d on dispose. All state is Compose snapshot state, mutated on the main thread.
+ */
+@Stable
+@OptIn(UnstableApi::class)
+class PlayerSession(
+    context: Context,
+    container: AppContainer,
+    val videoId: String,
+) {
+    sealed interface Phase {
+        data object Loading : Phase
+        data object Ready : Phase
+        data class Error(val message: String) : Phase
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val repo = container.videoRepository
+
+    /**
+     * Playlists, fMP4 segments and the AES-128 key all go through the shared client (cookie jar → domand_bid).
+     * Debug builds add a tiny logging interceptor on a derived client (same pool / cookie jar).
+     */
+    private val callFactory: Call.Factory =
+        if (BuildConfig.DEBUG) container.okHttpClient.newBuilder().addInterceptor(HlsLogInterceptor).build()
+        else container.okHttpClient
+    private val mediaSourceFactory = HlsMediaSource.Factory(OkHttpDataSource.Factory(callFactory))
+
+    val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext)
+        .setAudioAttributes(
+            AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+            /* handleAudioFocus = */ true,
+        )
+        .setHandleAudioBecomingNoisy(true)
+        .build()
+
+    var phase by mutableStateOf<Phase>(Phase.Loading)
+        private set
+    var watch by mutableStateOf<WatchData?>(null)
+        private set
+    var comments by mutableStateOf<List<Comment>?>(null)
+        private set
+    var qualityId by mutableStateOf<String?>(null)
+        private set
+    var isPlaying by mutableStateOf(false)
+        private set
+    var playbackState by mutableIntStateOf(Player.STATE_IDLE)
+        private set
+    var playWhenReady by mutableStateOf(false)
+        private set
+    /** Bumped on every seek / discontinuity, so position-derived UI (comments) can redraw while paused. */
+    var positionVersion by mutableIntStateOf(0)
+        private set
+    /** One-shot notice for a toast-like label (comment fetch failure, quality change, ...). */
+    var notice by mutableStateOf<Pair<Long, String>?>(null)
+        private set
+
+    private var loadJob: Job? = null
+    private var commentsJob: Job? = null
+    private var resumeAtMs = 0L
+    private var lastAutoRefreshAt = -1L
+
+    private val listener = object : Player.Listener {
+        override fun onIsPlayingChanged(playing: Boolean) {
+            isPlaying = playing
+        }
+
+        override fun onPlayWhenReadyChanged(pwr: Boolean, reason: Int) {
+            playWhenReady = pwr
+        }
+
+        override fun onPlaybackStateChanged(state: Int) {
+            playbackState = state
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            positionVersion++
+        }
+
+        override fun onPlayerError(error: PlaybackException) = handlePlayerError(error)
+    }
+
+    init {
+        player.addListener(listener)
+        if (BuildConfig.DEBUG) player.addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger("NicoExo"))
+        load(resumeMs = 0L, playWhenReady = true)
+    }
+
+    fun retry() = load(resumeAtMs, playWhenReady = true)
+
+    fun changeQuality(id: String) {
+        val w = watch ?: return
+        if (id == qualityId || phase != Phase.Ready) return
+        val pos = player.currentPosition
+        val pwr = player.playWhenReady
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            try {
+                val url = try {
+                    repo.createHlsUrl(w, id)
+                } catch (e: NicoException) {
+                    // accessRightKey may have expired: refresh the watch data once.
+                    Log.w(TAG, "access-rights failed (${e.message}); refreshing watch", e)
+                    val fresh = repo.watch(videoId)
+                    watch = fresh
+                    repo.createHlsUrl(fresh, id)
+                }
+                qualityId = id
+                prepare(url, pos, pwr)
+                val label = w.videoQualities.firstOrNull { it.id == id }?.label ?: id
+                Log.i(TAG, "quality -> $id at ${pos}ms")
+                postNotice("画質: $label")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NicoException) {
+                postNotice("画質を変更できませんでした: ${e.message}")
+            }
+        }
+    }
+
+    private fun load(resumeMs: Long, playWhenReady: Boolean) {
+        loadJob?.cancel()
+        phase = Phase.Loading
+        loadJob = scope.launch {
+            try {
+                val w = repo.watch(videoId)
+                watch = w
+                // threadKey is per-watch: (re)load comments if we don't have them yet, in parallel with playback.
+                if (comments == null && commentsJob?.isActive != true) loadComments(w)
+                val q = qualityId?.takeIf { id -> w.availableVideoQualities.any { it.id == id } }
+                    ?: defaultQuality(w)?.id
+                val url = repo.createHlsUrl(w, q)
+                qualityId = q ?: w.defaultVideoQualityId
+                Log.i(TAG, "watch ok: $videoId '${w.title}' quality=$qualityId resume=${resumeMs}ms")
+                prepare(url, resumeMs, playWhenReady)
+                phase = Phase.Ready
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NicoException) {
+                Log.w(TAG, "load failed: ${e.message}", e)
+                resumeAtMs = resumeMs
+                phase = Phase.Error(e.message ?: "再生できません")
+            } catch (e: Exception) {
+                Log.e(TAG, "load failed", e)
+                resumeAtMs = resumeMs
+                phase = Phase.Error("再生できません（${e.javaClass.simpleName}）")
+            }
+        }
+    }
+
+    private fun loadComments(w: WatchData) {
+        commentsJob = scope.launch {
+            try {
+                val list = repo.comments(w)
+                Log.i(TAG, "comments: ${list.size}")
+                comments = list
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NicoException) {
+                Log.w(TAG, "comments failed: ${e.message}", e)
+                postNotice("コメントを取得できませんでした: ${e.message}")
+            }
+        }
+    }
+
+    private fun prepare(url: String, positionMs: Long, playWhenReady: Boolean) {
+        val source = mediaSourceFactory.createMediaSource(MediaItem.fromUri(url))
+        player.setMediaSource(source, positionMs.coerceAtLeast(0L))
+        player.prepare()
+        player.playWhenReady = playWhenReady
+    }
+
+    private fun handlePlayerError(error: PlaybackException) {
+        val pos = player.currentPosition
+        val http = generateSequence<Throwable>(error) { it.cause }
+            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+        Log.w(TAG, "player error ${error.errorCodeName} http=${http?.responseCode} at ${pos}ms", error)
+        val now = SystemClock.elapsedRealtime()
+        // Expired domand_bid / content URL (e.g. after a long pause): silently refresh once per minute.
+        if (http != null && http.responseCode in REFRESHABLE_CODES &&
+            (lastAutoRefreshAt < 0 || now - lastAutoRefreshAt > 60_000)
+        ) {
+            lastAutoRefreshAt = now
+            load(pos, playWhenReady = true)
+            return
+        }
+        resumeAtMs = pos
+        phase = Phase.Error(
+            when {
+                http != null -> "動画データを取得できませんでした（HTTP ${http.responseCode}）"
+                error.errorCode in NETWORK_ERRORS -> "ネットワークに接続できません"
+                else -> "再生できませんでした（${error.errorCodeName}）"
+            },
+        )
+    }
+
+    private fun postNotice(text: String) {
+        notice = SystemClock.elapsedRealtime() to text
+    }
+
+    fun release() {
+        scope.cancel()
+        player.removeListener(listener)
+        player.release()
+    }
+
+    private object HlsLogInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): okhttp3.Response {
+            val req = chain.request()
+            val res = chain.proceed(req)
+            val path = req.url.encodedPath
+            val isSegment = path.endsWith(".cmfv") || path.endsWith(".cmfa") || path.endsWith(".m4s") ||
+                path.endsWith(".ts") || path.endsWith(".mp4")
+            if (!isSegment || !res.isSuccessful) {
+                Log.d("NicoHls", "${res.code} ${req.url.host}${path.takeLast(60)}")
+            }
+            return res
+        }
+    }
+
+    companion object {
+        private val REFRESHABLE_CODES = setOf(401, 403, 404, 410)
+        private val NETWORK_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        )
+
+        /** Highest available quality whose height is <= 720 (guests get <= 720p; the TV SoC is weak). */
+        fun defaultQuality(w: WatchData): VideoQuality? {
+            val available = w.availableVideoQualities
+            return available.filter { heightOf(it) in 1..720 }.maxByOrNull { it.qualityLevel }
+                ?: available.minByOrNull { it.qualityLevel }
+        }
+
+        fun heightOf(q: VideoQuality): Int =
+            if (q.height > 0) q.height else Regex("""(\d+)p""").find(q.label + " " + q.id)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    }
+}
