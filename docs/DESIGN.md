@@ -1,12 +1,12 @@
 # NicoTV — Android TV 向け ニコニコ動画クライアント（個人利用・サイドロード専用）
 
 目的: Android TV 単体でニコニコ動画を閲覧・再生できること（ログイン込み：視聴履歴・マイリスト・あとで見る）。
-Google Play では公開しない。APK を adb で実機 (192.168.100.14) に直接インストールする。
+Google Play では公開しない。APK を adb で実機に直接インストールする。
 
-## 実機（確認済み）
+## 動作確認機
 - SHARP AQUOS TV J19（`tcmeruj`）、**Android 10 (API 29)**、**32bit ARM (armeabi-v7a)**、RAM 3GB、1920x1080 @ 320dpi
 - Android System WebView 158（更新済み）
-- adb: `~/Android/Sdk/platform-tools/adb connect 192.168.100.14:5555`（承認済み）
+- adb は LAN 経由で接続する: `adb connect <TVのIPアドレス>:5555`（TV の開発者向けオプションでネットワーク / USB デバッグを有効にしておく）
 - **非力な SoC** と考えて、描画負荷（特にコメント）とメモリ使用量に注意する
 
 ## 方針・制約
@@ -15,13 +15,14 @@ Google Play では公開しない。APK を adb で実機 (192.168.100.14) に�
 - 非公式 API（nvapi / nvcomment / watch API）は予告なく変わる。エンドポイント・ヘッダー定義は `data/remote/NicoEndpoints.kt` に集約して、壊れたときの修正箇所を 1 か所にする。
 
 ## ビルド環境
-- **シェルでは必ず最初に `source ~/Android/env.sh` を実行する**（JAVA_HOME = `~/Android/jdk/jdk-17.0.21.1+2`、ANDROID_HOME = `~/Android/Sdk`、PATH に adb と sdkmanager を追加）
-- インストール済み SDK: `platforms;android-36`, `platforms;android-37.0`, `build-tools;36.0.0`, platform-tools。ライセンスは承諾済み
-- Gradle Wrapper 9.9.3（ブートストラップ用の配布物: `~/Android/gradle/gradle-9.9.3/bin/gradle`）
-- AGP 9.5.x（9.5 系の最新安定版）、Kotlin 2.5.0。compileSdk/targetSdk は 36、minSdk は 24（実機に合わせて調整）
+- JDK 17 と Android SDK が必要（`JAVA_HOME` / `ANDROID_HOME` を設定し、adb に PATH を通す）。Android Studio はなくてもよい
+- 必要な SDK パッケージ: `platforms;android-37.1`、`build-tools;36.0.0`、`platform-tools`
+- Gradle Wrapper 9.9.3（リポジトリに同梱）
+- AGP 9.5.x、Kotlin 2.5.0。compileSdk は 37.1（Compose 1.13 の要件）、targetSdk は 36、minSdk は 24
 - シングルモジュール `:app`、パッケージ `com.example.nicotv`
 - ビルド: `./gradlew assembleDebug`、APK: `app/build/outputs/apk/debug/app-debug.apk`
-- **普段使うのはリリースビルド**: `scripts/install-release.sh` で、ビルド（R8 有効）→ `adb install -r` → 1 回起動 → `cmd package compile -m speed-profile` まで行う。
+- **普段使うのはリリースビルド**: `scripts/install-release.sh [TV_HOST:PORT]` で、ビルド（R8 有効）→ `adb install -r` → 1 回起動 → `cmd package compile -m speed-profile` まで行う。
+  - TV のアドレスと環境変数は `scripts/local.env` に書いておける（git 管理外。`scripts/local.env.example` をコピーする）。
   - 署名は debug 鍵なので、デバッグ版との上書きインストールでもログイン状態が残る。**アンインストールはしない**（ログインが消える）。
   - 起動時間（am start -W の TotalTime）: デバッグ版 約 7.1 秒 → リリース版 約 0.35 秒（2026-12-05、実機で計測）
 

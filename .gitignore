@@ -14,3 +14,6 @@ local.properties
 # Signing material (never commit)
 *.jks
 *.keystore
+
+# Local machine settings (TV address, SDK paths)
+scripts/local.env

@@ -57,9 +57,14 @@ URL・ヘッダーの定義は [`NicoEndpoints.kt`](app/src/main/java/com/exampl
 
 ## ビルドとインストール
 
+必要なもの: JDK 17、Android SDK（`platforms;android-37.1`、`build-tools;36.0.0`、`platform-tools`）、開発者向けオプションで adb デバッグを有効にした Android TV。
+
 ```sh
-source ~/Android/env.sh          # JDK 17 + Android SDK
-./scripts/install-release.sh     # リリースビルド → adb install -r → speed-profile コンパイル
+cp scripts/local.env.example scripts/local.env   # TV のアドレス（NICOTV_TV）と JDK / SDK のパスを書く
+./scripts/install-release.sh                     # リリースビルド → adb install -r → speed-profile コンパイル
+# または: ./scripts/install-release.sh 192.168.0.10:5555
 ```
+
+TV で NicoTV が再生中のときは、インストールを中止します。
 
 設計とAPIのメモは [docs/DESIGN.md](docs/DESIGN.md) にあります。

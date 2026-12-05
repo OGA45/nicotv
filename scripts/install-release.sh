@@ -2,11 +2,23 @@
 # Build the release APK and install it over the existing (debug-signed) app on the TV. Never uninstalls.
 set -euo pipefail
 
-source ~/Android/env.sh
+# Usage: scripts/install-release.sh [TV_HOST:PORT]
+#   The TV address comes from the argument, the NICOTV_TV env var, or scripts/local.env (git-ignored).
+#   JDK 17 and the Android SDK (JAVA_HOME / ANDROID_HOME, adb on PATH) must be set up beforehand;
+#   scripts/local.env is a good place to do that too (see scripts/local.env.example).
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=/dev/null
+[[ -f "$ROOT/scripts/local.env" ]] && source "$ROOT/scripts/local.env"
 
 PKG=com.example.nicotv
-TV=192.168.100.14:5555
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TV="${1:-${NICOTV_TV:-}}"
+if [[ -z "$TV" ]]; then
+  echo "ERROR: TV address not set. Pass it as an argument (e.g. 192.168.0.10:5555)," >&2
+  echo "       set NICOTV_TV, or create scripts/local.env from scripts/local.env.example." >&2
+  exit 1
+fi
+command -v adb >/dev/null || { echo "ERROR: adb not found on PATH (set up the Android SDK first)." >&2; exit 1; }
 APK="$ROOT/app/build/outputs/apk/release/app-release.apk"
 
 cd "$ROOT"
