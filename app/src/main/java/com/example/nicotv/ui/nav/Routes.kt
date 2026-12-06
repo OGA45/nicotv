@@ -17,8 +17,12 @@ object Routes {
     /** `type` is OwnerType.routeKey ("user" | "channel"). */
     const val UPLOADER = "uploader/{type}/{id}"
 
+    /** Exact tag search. The tag is any text, so it is always [Uri.encode]d. */
+    const val TAG = "tag/{tag}"
+
     fun mylist(id: String) = "mylist/$id"
     fun detail(videoId: String) = "detail/$videoId"
     fun player(videoId: String) = "player/$videoId"
+    fun tag(tag: String) = "tag/${Uri.encode(tag)}"
     fun uploader(type: OwnerType, id: String) = "uploader/${type.routeKey}/${Uri.encode(id)}"
 }

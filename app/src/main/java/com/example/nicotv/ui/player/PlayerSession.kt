@@ -74,6 +74,12 @@ class PlayerSession(
         .setHandleAudioBecomingNoisy(true)
         .build()
 
+    private val settingsStore = PlayerSettingsStore(context)
+
+    /** Loop playback (REPEAT_MODE_ONE). Persisted; re-applied on every [prepare]. */
+    var loop by mutableStateOf(settingsStore.loop)
+        private set
+
     var phase by mutableStateOf<Phase>(Phase.Loading)
         private set
     var watch by mutableStateOf<WatchData?>(null)
@@ -128,6 +134,12 @@ class PlayerSession(
         player.addListener(listener)
         if (BuildConfig.DEBUG) player.addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger("NicoExo"))
         load(resumeMs = 0L, playWhenReady = true)
+    }
+
+    fun updateLoop(enabled: Boolean) {
+        loop = enabled
+        settingsStore.loop = enabled
+        player.repeatMode = repeatModeFor(enabled)
     }
 
     fun retry() = load(resumeAtMs, playWhenReady = true)
@@ -209,6 +221,9 @@ class PlayerSession(
 
     private fun prepare(url: String, positionMs: Long, playWhenReady: Boolean) {
         val source = mediaSourceFactory.createMediaSource(MediaItem.fromUri(url))
+        // Repeat mode is a player property that survives setMediaSource, but set it here anyway so quality
+        // changes, retries and automatic refreshes can never lose it.
+        player.repeatMode = repeatModeFor(loop)
         player.setMediaSource(source, positionMs.coerceAtLeast(0L))
         player.prepare()
         player.playWhenReady = playWhenReady

@@ -61,10 +61,16 @@ class LiveApiTest {
         Thread.sleep(500)
 
         // 2. search
-        val search = videos.search("初音ミク")
+        val search = videos.search(com.example.nicotv.data.model.SearchQuery.Keyword("初音ミク"))
         println("search: total=${search.totalCount} hasNext=${search.hasNext} items=${search.items.size} first=${search.items.firstOrNull()?.title}")
         assertTrue(search.items.isNotEmpty())
         assertTrue((search.totalCount ?: 0) > 1000)
+        Thread.sleep(500)
+
+        // 2b. exact tag search (same response shape)
+        val byTag = videos.search(com.example.nicotv.data.model.SearchQuery.Tag("VOCALOID"), pageSize = 8)
+        println("tag search: total=${byTag.totalCount} items=${byTag.items.size}")
+        assertTrue(byTag.items.isNotEmpty())
         Thread.sleep(500)
 
         // 3. watch v3_guest sm9

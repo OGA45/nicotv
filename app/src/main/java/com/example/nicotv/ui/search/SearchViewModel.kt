@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.nicotv.data.model.SearchQuery
 import com.example.nicotv.data.model.SearchSort
 import com.example.nicotv.data.repo.VideoRepository
 import com.example.nicotv.ui.components.PagedVideos
@@ -40,7 +41,7 @@ class SearchViewModel(private val repo: VideoRepository, private val store: Sear
         results?.cancel()
         val q = activeQuery
         val s = sort
-        results = PagedVideos(viewModelScope) { page, _ -> repo.search(q, s, page) }.also { it.refresh() }
+        results = PagedVideos(viewModelScope) { page, _ -> repo.search(SearchQuery.Keyword(q), s, page) }.also { it.refresh() }
     }
 
     override fun onCleared() { results?.cancel() }

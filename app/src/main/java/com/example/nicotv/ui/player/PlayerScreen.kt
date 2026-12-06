@@ -237,7 +237,7 @@ private fun PlayerContent(session: PlayerSession, resumed: Boolean, onBack: () -
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
         ) {
-            ControlsWithProgress(session, seek, settings.enabled)
+            ControlsWithProgress(session, seek, settings.enabled, session.loop)
         }
 
         val notice = session.notice
@@ -263,6 +263,8 @@ private fun PlayerContent(session: PlayerSession, resumed: Boolean, onBack: () -
                     settings = it
                     settingsStore.save(it)
                 },
+                loop = session.loop,
+                onLoopChange = session::updateLoop,
                 qualities = session.watch?.availableVideoQualities.orEmpty(),
                 currentQualityId = session.qualityId,
                 onQuality = {
@@ -284,7 +286,7 @@ private fun PlayerContent(session: PlayerSession, resumed: Boolean, onBack: () -
 
 /** Controls with a 4 Hz progress poll that only runs while they are visible. */
 @Composable
-private fun ControlsWithProgress(session: PlayerSession, seek: SeekController, commentsOn: Boolean) {
+private fun ControlsWithProgress(session: PlayerSession, seek: SeekController, commentsOn: Boolean, loop: Boolean) {
     val player = session.player
     var position by remember { mutableLongStateOf(player.currentPosition) }
     var duration by remember { mutableLongStateOf(0L) }
@@ -310,5 +312,6 @@ private fun ControlsWithProgress(session: PlayerSession, seek: SeekController, c
         seekDeltaMs = seek.deltaMs,
         qualityLabel = qualityLabel,
         commentsOn = commentsOn,
+        loop = loop,
     )
 }

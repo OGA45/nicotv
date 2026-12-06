@@ -35,7 +35,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 
 private const val TAG = "NicoComments"
 
@@ -96,13 +95,12 @@ fun CommentOverlay(
         while (isActive) {
             withFrameNanos { frameNs ->
                 val actual = player.currentPosition.toDouble()
-                if (lastFrameNs == 0L) {
-                    smooth = actual
+                smooth = if (lastFrameNs == 0L) {
+                    actual
                 } else {
-                    val predicted = smooth + (frameNs - lastFrameNs) / 1_000_000.0 * player.playbackParameters.speed
-                    val err = actual - predicted
-                    // Snap on discontinuities, otherwise converge slowly to hide the coarse position steps.
-                    smooth = if (abs(err) > 250.0) actual else predicted + err * 0.1
+                    // Snaps on discontinuities (seek, loop end -> 0), otherwise converges slowly to hide the
+                    // coarse position steps.
+                    CommentClock.step(smooth, actual, (frameNs - lastFrameNs) / 1_000_000.0, player.playbackParameters.speed)
                 }
                 lastFrameNs = frameNs
                 // Skipping one invalidation lets a stuffed BufferQueue drain (see rememberBufferUnstuffer).

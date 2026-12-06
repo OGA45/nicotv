@@ -17,6 +17,7 @@ import com.example.nicotv.ui.library.WatchLaterScreen
 import com.example.nicotv.ui.login.LoginScreen
 import com.example.nicotv.ui.player.PlayerScreen
 import com.example.nicotv.ui.search.SearchScreen
+import com.example.nicotv.ui.search.TagSearchScreen
 import com.example.nicotv.ui.uploader.UploaderScreen
 import com.example.nicotv.data.model.OwnerType
 import com.example.nicotv.ui.settings.SettingsScreen
@@ -74,6 +75,16 @@ fun NicoNavGraph() {
                 videoId = id,
                 onPlay = { nav.navigate(Routes.player(id)) },
                 onOpenUploader = { owner -> owner.id?.let { nav.navigate(Routes.uploader(owner.type, it)) } },
+                onOpenTag = { nav.navigate(Routes.tag(it)) },
+            )
+        }
+        composable(
+            Routes.TAG,
+            arguments = listOf(navArgument("tag") { type = NavType.StringType }),
+        ) { entry ->
+            TagSearchScreen(
+                tag = entry.arguments?.getString("tag").orEmpty(),
+                onVideoClick = openVideo,
             )
         }
         composable(

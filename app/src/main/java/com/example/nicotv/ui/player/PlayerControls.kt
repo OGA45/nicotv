@@ -75,6 +75,7 @@ fun PlayerControlsOverlay(
     seekDeltaMs: Long,
     qualityLabel: String?,
     commentsOn: Boolean,
+    loop: Boolean,
 ) {
     Box(Modifier.fillMaxSize()) {
         Box(
@@ -130,7 +131,7 @@ fun PlayerControlsOverlay(
                 if (state != null) Text(state, color = Color(0xFFBBBBBB), fontSize = 16.sp)
                 Spacer(Modifier.weight(1f))
                 Text(
-                    listOfNotNull(qualityLabel, if (commentsOn) "コメント ON" else "コメント OFF").joinToString("  ·  "),
+                    playerStatusLine(qualityLabel, commentsOn, loop),
                     color = Color(0xFFBBBBBB),
                     fontSize = 16.sp,
                 )
@@ -203,6 +204,8 @@ fun NoticeLabel(text: String, modifier: Modifier = Modifier) {
 fun PlayerMenu(
     settings: CommentSettings,
     onSettingsChange: (CommentSettings) -> Unit,
+    loop: Boolean,
+    onLoopChange: (Boolean) -> Unit,
     qualities: List<VideoQuality>,
     currentQualityId: String?,
     onQuality: (String) -> Unit,
@@ -234,6 +237,7 @@ fun PlayerMenu(
             MenuRow("コメントの不透明度", CommentSettings.opacityLabel(settings.opacity)) {
                 onSettingsChange(settings.copy(opacity = cycle(CommentSettings.OPACITIES, settings.opacity)))
             }
+            MenuRow("ループ再生", if (loop) "ON" else "OFF") { onLoopChange(!loop) }
             Spacer(Modifier.height(12.dp))
             Text("画質", style = MaterialTheme.typography.titleMedium, color = Color(0xFFBBBBBB))
             for (q in qualities.sortedByDescending { it.qualityLevel }) {

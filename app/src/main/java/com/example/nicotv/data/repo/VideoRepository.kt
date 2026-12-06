@@ -5,6 +5,7 @@ import com.example.nicotv.data.model.Comment
 import com.example.nicotv.data.model.NicoException
 import com.example.nicotv.data.model.Page
 import com.example.nicotv.data.model.RankingTerm
+import com.example.nicotv.data.model.SearchQuery
 import com.example.nicotv.data.model.SearchSort
 import com.example.nicotv.data.model.VideoSummary
 import com.example.nicotv.data.model.WatchData
@@ -27,13 +28,14 @@ class VideoRepository(
     suspend fun ranking(genre: String = "all", term: RankingTerm = RankingTerm.Day): List<VideoSummary> =
         api.ranking(genre, term.key).data?.items.orEmpty().mapNotNull { it.toSummary() }
 
+    /** Keyword search, or exact tag search with [SearchQuery.Tag]. */
     suspend fun search(
-        keyword: String,
+        query: SearchQuery,
         sort: SearchSort = SearchSort.Relevance,
         page: Int = 1,
         pageSize: Int = 32,
     ): Page<VideoSummary> {
-        val d = api.search(keyword, sort.sortKey, sort.sortOrder, page, pageSize).data
+        val d = api.search(query, sort.sortKey, sort.sortOrder, page, pageSize).data
         return Page(
             items = d?.items.orEmpty().mapNotNull { it.toSummary() },
             hasNext = d?.hasNext ?: false,

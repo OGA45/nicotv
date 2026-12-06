@@ -1,6 +1,7 @@
 package com.example.nicotv.data.remote
 
 import com.example.nicotv.data.model.NicoException
+import com.example.nicotv.data.model.SearchQuery
 import com.example.nicotv.data.remote.dto.AccessRightsRequest
 import com.example.nicotv.data.remote.dto.AccessRightsResponse
 import com.example.nicotv.data.remote.dto.CommentsRequest
@@ -49,8 +50,8 @@ class NicoApi(private val client: OkHttpClient) {
     suspend fun ranking(genre: String, term: String): RankingResponse =
         getJson(NicoEndpoints.rankingUrl(genre, term))
 
-    suspend fun search(keyword: String, sortKey: String, sortOrder: String, page: Int, pageSize: Int): SearchResponse =
-        getJson(NicoEndpoints.searchUrl(keyword, sortKey, sortOrder, page, pageSize))
+    suspend fun search(query: SearchQuery, sortKey: String, sortOrder: String, page: Int, pageSize: Int): SearchResponse =
+        getJson(NicoEndpoints.searchUrl(query, sortKey, sortOrder, page, pageSize))
 
     /** GET /v1/users/{id}: public profile (same shape as [me]). */
     suspend fun userProfile(userId: String): MeResponse = getJson(NicoEndpoints.userProfileUrl(userId))

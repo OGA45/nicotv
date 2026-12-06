@@ -91,7 +91,9 @@ User-Agent は一般的なブラウザ UA を使う。ログイン中は Cookie 
    レスポンス `data.threads[].comments[]`: `body`, `vposMs`, `commands`（色・位置・サイズ。例: `ue`, `shita`, `big`, `small`, `red`, `#RRGGBB`）, `no`, `score`。
    `threadKey` は期限付きなので、watch の取得ごとに取り直す。
 5. **ランキング**: `GET https://nvapi.nicovideo.jp/v1/ranking/genre/{genre}?term=24h|hour&_frontendId=6`（genre 例: `all`）
-6. **検索**: `GET https://nvapi.nicovideo.jp/v2/search/video?keyword=...&page=1&pageSize=32&sortKey=hot|registeredAt|viewCount&sortOrder=none|desc`
+6. **検索**: `GET https://nvapi.nicovideo.jp/v2/search/video?keyword=...&page=1&pageSize=32&sortKey=hot|registeredAt|viewCount|commentCount&sortOrder=none|desc`
+   - **タグ検索（完全一致）**: `keyword=` の代わりに `tag=...` を付ける（2026-12-06 ゲストで確認済み）。応答はキーワード検索と同形（`data.items`, `totalCount`, `hasNext`。`keyword: null`、`tag: "…"`）。ソートも同じ値。
+   - コードでは `SearchQuery`（`Keyword` | `Tag`）を `NicoEndpoints.searchUrl` → `NicoApi.search` → `VideoRepository.search` に渡す。パラメータ名は `SearchQuery.param`。
 7. **投稿者ページ**（2026-12-05 ゲストで確認済み。`UploaderRepository`）
    - 投稿者の判別: watch の `data.owner`（ユーザー: `id` は数字、`nickname`、`iconUrl`）と `data.channel`（チャンネル: `id` は `ch123…`、`name`、`thumbnail.url`）。チャンネル動画（`so…`）は `owner` が null。ランキングなどの一覧は `owner.ownerType` / `owner.type` が `user` | `channel`。
    - ユーザーのプロフィール: `GET https://nvapi.nicovideo.jp/v1/users/{id}` → `data.user.{id, nickname, icons.{small,large}, strippedDescription, description(HTML), followerCount}`。存在しない ID は 404。`/users/me` と同じ形なので DTO を共用。
@@ -119,7 +121,8 @@ User-Agent は一般的なブラウザ UA を使う。ログイン中は Cookie 
 - 左側にナビゲーションドロワー（tv-material `NavigationDrawer`）: ホーム / 検索 / 履歴 / マイリスト / あとで見る / 設定（ログイン・ログアウト）
 - ホーム: ランキング（総合 24 時間、総合毎時、主要ジャンル数個）をジャンルごとに横スクロールの行で表示
 - 動画カード: サムネイル、タイトル、再生数、コメント数、長さ、投稿日
-- 動画詳細: タイトル、投稿者（アイコン＋名前のボタン → 投稿者ページ。投稿者不明ならボタンなし）、説明文（HTML を除去）、統計、「再生」ボタン（初期フォーカス）→ PlayerScreen
+- 動画詳細: タイトル、投稿者（アイコン＋名前のボタン → 投稿者ページ。投稿者不明ならボタンなし）、説明文（HTML を除去）、統計、「再生」ボタン（初期フォーカス）→ PlayerScreen、タグ（全件を横スクロールの `LazyRow` のフォーカス可能なチップにして、再生ボタンの下に置く。決定でタグ検索へ）。別画面から戻ったときは、直前にフォーカスしていた要素（再生 / 投稿者 / タグ）にフォーカスを戻す。
+- タグ検索（`ui/search/TagSearchScreen.kt`、ルート `tag/{tag}`、tag は `Uri.encode`。`/ ? # 空白` や全角も通る）: 「タグ: 〇〇」と件数、`SearchSort` のチップ（人気順 / 新しい順 / 再生数順 / コメント数順）、`PagedVideos` / `PagedVideoContent` による動画グリッド。動画を選ぶと詳細へ進み、戻るとグリッドのフォーカスを復元する（`UploaderScreen` と同じ方式）。結果が空ならフォーカスは最初のチップ。キーワード検索履歴（`SearchHistory`）には記録しない。
 - 投稿者ページ（`ui/uploader/`、ルート `uploader/{type}/{id}`、type は `user` | `channel`、id は `Uri.encode`）: アイコン・名前・フォロワー数・動画数・説明（最大 2 行）、並び替えチップ（新しい順 / 再生数順 / コメント数順）、`VideoGrid` / `PagedVideos` による動画グリッド。動画を選ぶと詳細へ進み、そこからまた別の投稿者ページへ進める（戻るは通常のバックスタック）。初期フォーカスは最初の動画、動画がなければ最初のチップ。並び替え後はフォーカスをチップに残す。ユーザーはプロフィール取得 → 動画一覧の順に直列で取得する。
 - 履歴・マイリスト・あとで見る: 未ログイン時は「ログインしてください」と LoginScreen への導線を表示
 - フォーカス時の拡大・枠線は tv-material に任せ、`focusRestorer` で行ごとにフォーカス位置を記憶する
@@ -128,5 +131,6 @@ User-Agent は一般的なブラウザ UA を使う。ログイン中は Cookie 
 - 全画面再生。D-pad: 決定 = 再生/一時停止 とコントロール表示、左右 = ±10 秒シーク（長押しで加速）、上 = コメント ON/OFF・画質メニュー、戻る = コントロールを閉じる → 画面を閉じる
 - コメント描画: 1 枚の Canvas オーバーレイで、`withFrameNanos` とプレイヤーの `currentPosition` に同期させる。レーン割り当て、テキスト計測結果のキャッシュ、同時表示数の上限（約 80）、フォーカスは奪わない
   - naka（右から左へ流れる、表示 4 秒）、ue（上部に固定、3 秒）、shita（下部に固定、3 秒）、big / small、色コマンド
+- ループ再生: 設定メニュー（上キー）の「ループ再生」ON/OFF（`PlayerSettingsStore`、SharedPreferences `nicotv_player` の `loop_enabled`。動画をまたいで・再起動後も保持）。ON のときは ExoPlayer の `repeatMode = REPEAT_MODE_ONE`（`PlayerSession.prepare` のたびに再設定するので、画質変更・再試行・自動更新でも失われない）。このとき `STATE_ENDED` は来ない（OFF のときの動作は従来どおり）。終了→先頭への戻りは `onPositionDiscontinuity`（AUTO_TRANSITION）で `positionVersion` が増え、コメントの時刻（`CommentClock.step`）は 250ms を超える差を後ろ向きでも即追従するので、2 周目も頭からコメントが流れる。操作表示の右下のステータス行に「ループ」と出る。
 - 画質: 利用可能な最高画質を初期値にし（プレミアム会員なら 1080p、それ以外は 720p まで）、メニューで切り替える（access-rights を取り直す）
 - 一時停止・シーク時にコメントの位置が破綻しないこと（位置はプレイヤー時刻から純関数で計算する）

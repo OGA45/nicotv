@@ -180,6 +180,21 @@ enum class SearchSort(val sortKey: String, val sortOrder: String, val label: Str
     MostCommented("commentCount", "desc", "コメントが多い順"),
 }
 
+/** What `/v2/search/video` looks up: a free-text keyword, or an exact tag. */
+sealed interface SearchQuery {
+    val text: String
+    /** Query parameter name on the wire. */
+    val param: String
+
+    data class Keyword(override val text: String) : SearchQuery {
+        override val param get() = "keyword"
+    }
+
+    data class Tag(override val text: String) : SearchQuery {
+        override val param get() = "tag"
+    }
+}
+
 sealed interface AuthState {
     data object LoggedOut : AuthState
     data class LoggedIn(val userId: String, val nickname: String, val isPremium: Boolean) : AuthState

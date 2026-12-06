@@ -1,5 +1,6 @@
 package com.example.nicotv.data.remote
 
+import com.example.nicotv.data.model.SearchQuery
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
@@ -79,9 +80,10 @@ object NicoEndpoints {
             .addQueryParameter("_frontendId", FRONTEND_ID)
             .build()
 
-    fun searchUrl(keyword: String, sortKey: String, sortOrder: String, page: Int, pageSize: Int): HttpUrl =
+    /** `keyword=` or `tag=` (exact tag match) depending on [query]; the response shape is the same. */
+    fun searchUrl(query: SearchQuery, sortKey: String, sortOrder: String, page: Int, pageSize: Int): HttpUrl =
         "$NVAPI_BASE/v2/search/video".toHttpUrl().newBuilder()
-            .addQueryParameter("keyword", keyword)
+            .addQueryParameter(query.param, query.text)
             .addQueryParameter("page", page.toString())
             .addQueryParameter("pageSize", pageSize.toString())
             .addQueryParameter("sortKey", sortKey)

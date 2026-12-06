@@ -1,6 +1,14 @@
 package com.example.nicotv.ui.detail
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -76,7 +84,7 @@ class DetailViewModel(private val repo: VideoRepository, private val videoId: St
 }
 
 @Composable
-fun DetailScreen(videoId: String, onPlay: () -> Unit, onOpenUploader: (Owner) -> Unit) {
+fun DetailScreen(videoId: String, onPlay: () -> Unit, onOpenUploader: (Owner) -> Unit, onOpenTag: (String) -> Unit) {
     val container = (LocalContext.current.applicationContext as NicoTvApp).container
     val vm: DetailViewModel = viewModel(key = "detail/$videoId") { DetailViewModel(container.videoRepository, videoId) }
     when (val s = vm.state) {
@@ -85,20 +93,56 @@ fun DetailScreen(videoId: String, onPlay: () -> Unit, onOpenUploader: (Owner) ->
         is DetailState.Unavailable -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(s.message, color = MaterialTheme.colorScheme.error)
         }
-        is DetailState.Ready -> DetailContent(s.data, s.description, onPlay, onOpenUploader)
+        is DetailState.Ready -> DetailContent(s.data, s.description, onPlay, onOpenUploader, onOpenTag)
     }
 }
 
+/** Focus memory across leaving the screen (tag search, uploader page): see [DetailContent]. */
+private const val FOCUS_PLAY = -1
+private const val FOCUS_UPLOADER = -2
+
 @Composable
-private fun DetailContent(d: WatchData, description: String, onPlay: () -> Unit, onOpenUploader: (Owner) -> Unit) {
+private fun DetailContent(
+    d: WatchData,
+    description: String,
+    onPlay: () -> Unit,
+    onOpenUploader: (Owner) -> Unit,
+    onOpenTag: (String) -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
-    val fr = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+    val playFocus = remember { FocusRequester() }
+    val uploaderFocus = remember { FocusRequester() }
+    val tags = remember(d.tags) { d.tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
+    val tagFocus = remember(tags) { List(tags.size) { FocusRequester() } }
+    val tagState = rememberLazyListState()
+    // What had focus when we last left this screen (>= 0: tag index). Saved with the back stack entry, so coming
+    // back from the tag search / uploader page puts focus on the same element. First entry: 再生.
+    var lastFocus by rememberSaveable { mutableIntStateOf(FOCUS_PLAY) }
+    val restoreTarget = remember { lastFocus }
+    LaunchedEffect(Unit) {
+        when {
+            restoreTarget in tags.indices -> {
+                tagState.scrollToItem(restoreTarget)
+                withFrameNanos { }
+                runCatching { tagFocus[restoreTarget].requestFocus() }
+            }
+            restoreTarget == FOCUS_UPLOADER && d.owner?.isNavigable() == true -> runCatching { uploaderFocus.requestFocus() }
+            else -> runCatching { playFocus.requestFocus() }
+        }
+    }
     Row(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
         Thumbnail(d.thumbnailUrl, Modifier.width(360.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)))
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(d.title, style = MaterialTheme.typography.titleLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            d.owner?.let { UploaderButton(it, onClick = { onOpenUploader(it) }) }
+            d.owner?.let {
+                UploaderButton(
+                    it,
+                    onClick = { onOpenUploader(it) },
+                    modifier = Modifier
+                        .focusRequester(uploaderFocus)
+                        .onFocusChanged { f -> if (f.isFocused) lastFocus = FOCUS_UPLOADER },
+                )
+            }
             Text(
                 "再生 ${formatCount(d.viewCount)}  コメント ${formatCount(d.commentCount)}  マイリスト ${formatCount(d.mylistCount)}  いいね ${formatCount(d.likeCount)}",
                 fontSize = 13.sp,
@@ -106,20 +150,61 @@ private fun DetailContent(d: WatchData, description: String, onPlay: () -> Unit,
             )
             val date = d.registeredAt?.takeIf { it.length >= 10 }?.substring(0, 10)?.replace('-', '/')
             Text("投稿日 ${date ?: ""}  長さ ${com.example.nicotv.data.model.formatDuration(d.durationSec)}", fontSize = 13.sp, color = cs.onSurfaceVariant)
-            Button(onClick = onPlay, modifier = Modifier.focusRequester(fr)) {
+            Button(
+                onClick = onPlay,
+                modifier = Modifier
+                    .focusRequester(playFocus)
+                    .onFocusChanged { f -> if (f.isFocused) lastFocus = FOCUS_PLAY },
+            ) {
                 Text("再生", fontSize = 20.sp, modifier = Modifier.padding(horizontal = 32.dp, vertical = 4.dp))
             }
-            if (d.tags.isNotEmpty()) {
-                Text("タグ: " + d.tags.take(12).joinToString("  "), fontSize = 12.sp, color = cs.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (tags.isNotEmpty()) {
+                // Horizontally scrolling row of focusable chips (Down from 再生); OK opens the tag search.
+                LazyRow(
+                    state = tagState,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 3.dp, horizontal = 2.dp),
+                ) {
+                    itemsIndexed(tags, key = { _, t -> t }) { i, tag ->
+                        TagChip(
+                            tag,
+                            onClick = { onOpenTag(tag) },
+                            modifier = Modifier
+                                .focusRequester(tagFocus[i])
+                                .onFocusChanged { f -> if (f.isFocused) lastFocus = i },
+                        )
+                    }
+                }
             }
             Text(description, fontSize = 13.sp, maxLines = 8, overflow = TextOverflow.Ellipsis, color = cs.onSurface)
         }
     }
 }
 
+/** Small focusable pill for one tag (same look as [UploaderButton]). */
+@Composable
+private fun TagChip(tag: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = cs.surface,
+            contentColor = cs.secondary,
+            focusedContainerColor = cs.surfaceVariant,
+            focusedContentColor = cs.onSurface,
+        ),
+        border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(2.dp, cs.primary))),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+    ) {
+        Text(tag, fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+    }
+}
+
 /** Avatar + name; opens the uploader page. Not clickable (plain text) when the uploader has no usable id. */
 @Composable
-private fun UploaderButton(owner: Owner, onClick: () -> Unit) {
+private fun UploaderButton(owner: Owner, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
     if (!owner.isNavigable()) {
         if (owner.name.isNotBlank()) Text(owner.name, color = cs.secondary)
@@ -127,6 +212,7 @@ private fun UploaderButton(owner: Owner, onClick: () -> Unit) {
     }
     Surface(
         onClick = onClick,
+        modifier = modifier,
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = cs.surface,
