@@ -1,5 +1,6 @@
 package com.example.nicotv.data.live
 
+import com.example.nicotv.diag.Diag
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -80,6 +81,7 @@ class LiveWatchSession(
 
     fun changeStream(quality: String) {
         if (closed || !::machine.isInitialized) return
+        Diag.log("LIVE_CHANGE_STREAM", "quality" to quality)
         execute(machine.changeStream(quality))
     }
 
@@ -94,6 +96,7 @@ class LiveWatchSession(
     private fun connect() {
         val gen = ++generation
         lastActivityNs = System.nanoTime()
+        Diag.log("LIVE_SOCKET_CONNECT", "gen" to gen)
         val request = try {
             Request.Builder().url(url).header("Origin", LiveEndpoints.ORIGIN).build()
         } catch (e: IllegalArgumentException) {
@@ -103,6 +106,7 @@ class LiveWatchSession(
         }
         ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                Diag.log("LIVE_SOCKET_OPEN", "gen" to gen)
                 events.trySend(Event.Open(gen))
             }
 
@@ -111,11 +115,13 @@ class LiveWatchSession(
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                Diag.log("LIVE_SOCKET_CLOSING", "gen" to gen, "code" to code, "reason" to reason)
                 webSocket.close(1000, null)
                 events.trySend(Event.Lost(gen))
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Diag.log("LIVE_SOCKET_FAIL", "gen" to gen, "exc" to t.javaClass.simpleName, "http" to response?.code)
                 events.trySend(Event.Lost(gen))
             }
         })
@@ -139,6 +145,7 @@ class LiveWatchSession(
             when (fx) {
                 is LiveSocketMachine.Effect.Send -> ws?.send(fx.text)
                 is LiveSocketMachine.Effect.KeepSeatEvery -> {
+                    Diag.log("LIVE_SEAT_CONNECTED", "keep_s" to fx.intervalMs / 1000)
                     keepSeatJob?.cancel()
                     keepSeatJob = scope.launch {
                         while (isActive) {
@@ -153,6 +160,7 @@ class LiveWatchSession(
                     streamTimerJob = scope.launch {
                         delay(fx.timeoutMs)
                         streamTimerJob = null
+                        Diag.log("LIVE_STREAM_TIMEOUT", "timeout_ms" to fx.timeoutMs)
                         execute(machine.onStreamTimeout())
                     }
                 }
@@ -163,6 +171,7 @@ class LiveWatchSession(
                 is LiveSocketMachine.Effect.ChangeRejected -> listener.onChangeRejected(fx.message)
                 is LiveSocketMachine.Effect.Reconnect -> scheduleReconnect(fx)
                 is LiveSocketMachine.Effect.Stop -> {
+                    Diag.log("LIVE_DISCONNECT", "msg" to fx.message, "retryable" to fx.retryable)
                     closed = true
                     closeSocket()
                     events.close()
@@ -175,6 +184,10 @@ class LiveWatchSession(
     }
 
     private fun scheduleReconnect(fx: LiveSocketMachine.Effect.Reconnect) {
+        Diag.log(
+            "LIVE_RECONNECT", "delay_ms" to fx.delayMs, "refetch_url" to fx.refetchUrl,
+            "new_token" to (fx.audienceToken != null), "failures" to machine.failures,
+        )
         closeSocket()
         generation++ // anything still in flight from the old socket is now stale
         listener.onReconnecting(machine.failures)
@@ -201,6 +214,7 @@ class LiveWatchSession(
         while (true) {
             delay(15_000)
             if (ws != null && System.nanoTime() - lastActivityNs > SILENCE_LIMIT_NS) {
+                Diag.log("LIVE_SOCKET_SILENT", "limit_s" to SILENCE_LIMIT_NS / 1_000_000_000L)
                 events.trySend(Event.Lost(generation))
             }
         }

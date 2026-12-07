@@ -11,6 +11,10 @@ import com.example.nicotv.data.remote.NicoApi
 import com.example.nicotv.data.remote.NicoEndpoints
 import com.example.nicotv.data.repo.UserRepository
 import com.example.nicotv.data.repo.VideoRepository
+import com.example.nicotv.diag.Diag
+import com.example.nicotv.diag.DiagPaths
+import com.example.nicotv.diag.Journal
+import com.example.nicotv.diag.LogSnapshotter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,6 +31,12 @@ class AppContainer(context: Context) {
 
     /** Process-wide scope for work that must outlive screens (e.g. startup auth refresh). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** Playback diagnostics journal on external app storage (see docs/DESIGN.md, `diag/`). Installed as [Diag.sink]. */
+    val journal = Journal(dirProvider = { DiagPaths.dir(context) }, pid = android.os.Process.myPid()).also { Diag.sink = it }
+
+    /** System-log snapshots (`logcat -d` into the diag folder; needs READ_LOGS granted from a PC). */
+    val logSnapshots = LogSnapshotter(context)
 
     /** Persistent cookie jar (user_session, domand_bid, nicosid, ...). */
     val cookieStore = CookieStore(PrefsCookiePersistence(context)).also { store ->

@@ -32,9 +32,14 @@ import com.example.nicotv.data.live.LiveWatchSession
 import com.example.nicotv.data.live.NdgrClient
 import com.example.nicotv.data.live.NdgrProto
 import com.example.nicotv.data.model.Comment
+import com.example.nicotv.diag.Diag
+import com.example.nicotv.diag.DiagNames
+import com.example.nicotv.diag.LogSnapshotter
+import com.example.nicotv.diag.PlayerDiagListener
 import com.example.nicotv.ui.player.comment.CommentFeed
 import com.example.nicotv.ui.player.comment.CommentStream
 import com.example.nicotv.ui.player.DECODER_STUCK_MESSAGE
+import com.example.nicotv.ui.player.DIAG_SAVED_SUFFIX
 import com.example.nicotv.ui.player.isDecoderInitFailure
 import android.os.Handler
 import android.os.Looper
@@ -79,6 +84,7 @@ class LivePlayerSession(
     /** Last line of defence: an unexpected exception in any session coroutine stops playback instead of the app. */
     private val crashGuard = CoroutineExceptionHandler { _, e ->
         Log.e(TAG, "unexpected error", e)
+        Diag.log("LIVE_UNEXPECTED_ERROR", "program" to programId, "exc" to e.javaClass.simpleName, "msg" to e.message)
         mainHandler.post { failUnexpectedly() }
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + crashGuard)
@@ -98,6 +104,10 @@ class LivePlayerSession(
         )
         .setHandleAudioBecomingNoisy(true)
         .build()
+
+    /** Decoder allocate/release journal. Never removed: the callbacks of `player.release()` must still arrive. */
+    private val diagListener = PlayerDiagListener("live")
+    private var readyLogged = false
 
     val timeSource = LiveTimeSource(player)
     private val feed = CommentFeed()
@@ -166,10 +176,17 @@ class LivePlayerSession(
 
         override fun onPlayWhenReadyChanged(pwr: Boolean, reason: Int) {
             playWhenReady = pwr
+            Diag.log("LIVE_PLAY_WHEN_READY", "program" to programId, "value" to pwr, "reason" to DiagNames.playWhenReadyReason(reason))
         }
 
         override fun onPlaybackStateChanged(state: Int) {
             playbackState = state
+            if (state == Player.STATE_ENDED) {
+                Diag.log("LIVE_ENDED", "program" to programId)
+            } else if (state == Player.STATE_READY && !readyLogged) {
+                readyLogged = true // first READY after each prepare only (not every rebuffer)
+                Diag.log("LIVE_READY", "program" to programId, "pos_ms" to player.currentPosition)
+            }
         }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -199,6 +216,7 @@ class LivePlayerSession(
         }
 
         override fun onChangeRejected(message: String) {
+            Diag.log("LIVE_CHANGE_REJECTED", "program" to programId, "msg" to message)
             // The previous stream keeps playing; undo what the change request prepared.
             val held = streamBeforeAutoQuality
             streamBeforeAutoQuality = null
@@ -241,6 +259,7 @@ class LivePlayerSession(
         override fun onStopped(message: String, retryable: Boolean) {
             if (released) return
             Log.i(TAG, "session stopped: $message")
+            Diag.log("LIVE_SESSION_STOPPED", "program" to programId, "msg" to message, "retryable" to retryable)
             socket = null
             if (!isLive && hasMedia) resumeAtMs = player.currentPosition
             stopWork()
@@ -249,12 +268,15 @@ class LivePlayerSession(
         }
 
         override fun onReconnecting(failures: Int) {
+            Diag.log("LIVE_RECONNECTING", "program" to programId, "failures" to failures)
             if (failures > 0) postNotice("再接続しています…")
         }
     }
 
     init {
         player.addListener(playerListener)
+        player.addAnalyticsListener(diagListener)
+        Diag.log("LIVE_OPEN", "program" to programId)
         scope.launch { consumeComments() }
     }
 
@@ -262,6 +284,7 @@ class LivePlayerSession(
     fun start() {
         if (started) return
         started = true
+        Diag.log("LIVE_START", "program" to programId)
         connect()
     }
 
@@ -269,6 +292,7 @@ class LivePlayerSession(
     fun stop() {
         if (!started) return
         started = false
+        Diag.log("LIVE_STOP", "program" to programId, "open_decoders" to diagListener.openDecoders())
         if (!isLive && hasMedia) resumeAtMs = player.currentPosition
         stopWork()
         player.stop()
@@ -277,6 +301,7 @@ class LivePlayerSession(
     }
 
     fun retry() {
+        Diag.log("LIVE_RETRY", "program" to programId)
         recoveries.reset()
         stopWork()
         player.stop()
@@ -287,6 +312,8 @@ class LivePlayerSession(
     }
 
     fun release() {
+        Diag.log("LIVE_RELEASE", "program" to programId, "open_decoders" to diagListener.openDecoders())
+        diagListener.flushDropped()
         released = true
         stopWork()
         scope.cancel()
@@ -299,6 +326,7 @@ class LivePlayerSession(
         val s = socket ?: return
         if (q == quality || q !in qualities) return
         userQuality = q
+        Diag.log("LIVE_QUALITY", "program" to programId, "from" to quality, "to" to q)
         if (!isLive && hasMedia) resumeAtMs = player.currentPosition
         prepareOnNextStream = true
         s.changeStream(q)
@@ -350,15 +378,18 @@ class LivePlayerSession(
             val i = try {
                 repo.watchInfo(programId)
             } catch (e: LiveException) {
+                Diag.log("LIVE_INFO_FAIL", "program" to programId, "msg" to e.message)
                 phase = Phase.Stopped(e.message ?: "番組情報を取得できませんでした", retryable = true)
                 return@launch
             }
             info = i
+            Diag.log("LIVE_INFO", "program" to programId, "title" to i.title, "mode" to if (i.isTimeshift) "timeshift" else "live", "status" to i.status)
             timeSource.vposBaseMs = i.vposBaseTimeMs ?: 0L
             timeSource.isLive = !i.isTimeshift
             val availability = i.availability(System.currentTimeMillis())
             val url = i.webSocketUrl
             if (availability !is LiveAvailability.Playable || url == null) {
+                Diag.log("LIVE_BLOCKED", "program" to programId, "availability" to availability.javaClass.simpleName)
                 phase = Phase.Blocked(availability)
                 return@launch
             }
@@ -388,6 +419,7 @@ class LivePlayerSession(
         val added = container.cookieStore.addSessionCookies(s.cookies.mapNotNull { it.toOkHttp() })
         qualities = s.availableQualities
         Log.i(TAG, "stream quality=${s.quality} available=${s.availableQualities} cookies=$added")
+        Diag.log("LIVE_STREAM", "program" to programId, "quality" to s.quality, "available" to s.availableQualities.size)
         // Highest quality by default (as for videos): ask once for the best one and prepare with that stream.
         if (userQuality == null && !autoQualityTried) {
             autoQualityTried = true
@@ -412,6 +444,8 @@ class LivePlayerSession(
     }
 
     private fun prepare(uri: String) {
+        Diag.log("LIVE_PREPARE", "program" to programId, "mode" to if (isLive) "live" else "timeshift", "quality" to quality, "resume_ms" to resumeAtMs, "open_decoders" to diagListener.openDecoders())
+        readyLogged = false
         val item = MediaItem.Builder()
             .setUri(uri)
             .setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -441,7 +475,14 @@ class LivePlayerSession(
         val http = generateSequence<Throwable>(error) { it.cause }
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         Log.w(TAG, "player error ${error.errorCodeName} http=${http?.responseCode}", error)
+        val decoderFailure = isDecoderInitFailure(error)
+        Diag.log(
+            "LIVE_ERROR", "program" to programId, "code" to error.errorCodeName, "http" to http?.responseCode,
+            "decoder_failure" to decoderFailure, "open_decoders" to diagListener.openDecoders(),
+        )
+        if (decoderFailure) snapshotAfterDecoderFailure()
         if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+            Diag.log("LIVE_RECOVER", "program" to programId, "kind" to "behind_live_window")
             player.seekToDefaultPosition()
             player.prepare()
             return
@@ -454,6 +495,7 @@ class LivePlayerSession(
             (lastRefreshAt < 0 || now - lastRefreshAt > 60_000)
         ) {
             lastRefreshAt = now
+            Diag.log("LIVE_RECOVER", "program" to programId, "kind" to "refresh_stream", "http" to http.responseCode)
             prepareOnNextStream = true
             s.changeStream(quality ?: LiveQualities.ABR)
             return
@@ -464,6 +506,7 @@ class LivePlayerSession(
             http?.responseCode !in REFRESHABLE_CODES && recoveries.tryUse(now)
         ) {
             Log.i(TAG, "recovering from ${error.errorCodeName}")
+            Diag.log("LIVE_RECOVER", "program" to programId, "kind" to "restart_source", "code" to error.errorCodeName)
             prepareOnNextStream = true
             phase = Phase.Loading("映像を読み込み直しています…")
             s.changeStream(quality ?: LiveQualities.ABR)
@@ -549,6 +592,17 @@ class LivePlayerSession(
             }
         }
         if (out.isNotEmpty()) comments = feed.append(out)
+    }
+
+    /** Decoder stuck: save the system log now (rate-limited, needs READ_LOGS) and say so on the error screen. */
+    private fun snapshotAfterDecoderFailure() {
+        scope.launch {
+            val r = container.logSnapshots.captureAuto("decoder_init_failure_live")
+            val p = phase
+            if (r is LogSnapshotter.Result.Saved && p is Phase.Stopped && p.message == DECODER_STUCK_MESSAGE) {
+                phase = Phase.Stopped(p.message + DIAG_SAVED_SUFFIX, p.retryable)
+            }
+        }
     }
 
     /** Unexpected exception: stop the seat, comments and player; offer 再試行. */

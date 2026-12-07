@@ -61,6 +61,7 @@ app/src/main/java/com/example/nicotv/
       LiveProtocol.kt              WebSocket メッセージの解析・送信文、状態機械 LiveSocketMachine（I/O なし）
       LiveWatchSession.kt          OkHttp WebSocket の実行役（keepSeat・pong・再接続・90 秒無通信の検知）
       NdgrProto.kt / NdgrClient.kt コメント（NDGR）の手書き protobuf デコーダーと取得（生放送の長期接続、タイムシフトの先読み）
+  diag/                        [D] 再生診断ジャーナル（外部ストレージの追記テキスト）と、システムログ（logcat）の保存。`Diag.log(…)` は純 JVM（`data/live` からも使える）
   ui/
     NicoTvRoot.kt, nav/, theme/, home/, search/, library/, detail/, uploader/, components/   [B1: UI]
     player/                    [B2: プレイヤー + コメント描画]
@@ -172,3 +173,17 @@ User-Agent は一般的なブラウザ UA を使う。ログイン中は Cookie 
 - 読み込みは選んだタブだけ・1 リクエストずつ（`LiveHomeViewModel.ensureLoaded`）。先読みも自動更新もなし。読み込み済みのタブは保持し、選び直したとき・画面に戻ったときに 5 分以上たっていれば読み直す。タブを離れるときは読み込み中のリクエストをキャンセルする。
 - カード（`ProgramCard`、`VideoCard` と同じ作り）: サムネイル + バッジ（LIVE=放送中 / TS=放送終了・タイムシフト / 予定=放送前）、タイトル（2 行）、提供者、視聴数・コメント数、経過時間（放送中）または開始日時。
 - フォーカス: 一覧が最初に読めたとき、または再生画面から戻ったときは、グリッドの最後にフォーカスしていたカード（`PagedPrograms.lastFocusIndex`）にフォーカスする。タブ・カテゴリ・検索欄を触ったあとは、読み込みが終わってもフォーカスを奪わない（`UploaderScreen` と同じ方針）。
+
+## 診断ログ（`diag/`）
+TV のハードウェア映像デコーダー（`OMX.MTK.VIDEO.DECODER.AVC`）が端末全体で固まる（`error 0xfffffff4`、再起動するまで直らない）ことがあり、原因が NicoTV かどうか分からない。ログは RAM 上（main バッファは既定 256K で約 2 分）にあり、再起動で消える。そこで NicoTV の動きをストレージに残し、失敗時・必要時にシステムログも保存する。利用者向けの手順は README の「診断ログ」。
+- **ジャーナル**（`Journal`、`AppContainer.journal`、`Diag.sink` に設定）: `context.getExternalFilesDir(null)/diag/journal.txt`（`/sdcard/Android/data/com.example.nicotv/files/diag/`。非 debuggable のリリース版でも `adb pull` できる）。約 1 MB で `journal.1.txt` に回し、古いのは 1 世代だけ残す（`JournalFile`）。
+  - 行: `2026-12-07T15:15:22.769+09:00 pid=1234 EVENT key=value …`（`DiagFormat`）。値は 1 行に収まるようにエスケープ（`\n \r \t \" \\ \uXXXX`）し、空・空白・`=` を含むときは `"…"` で囲み、200 文字で切る。`scheme://…` の形のものは `<url>` に置き換える。**URL・Cookie・トークン・アカウント情報は書かない**（動画 ID・番組 ID・タイトルは書いてよい）。
+  - 書き込み: 呼び出し側は 1 行を組み立てて単一の低優先度スレッド（`diag-journal`）のキューに入れるだけ（UI スレッドでディスクに触らない。キュー 2000 件超は捨てて `JOURNAL_DROPPED` を残す）。1 行ごとに `write()`（プロセス内にバッファしない）。fsync は 10 秒に 1 回まで（その間に書いた行は遅延 fsync で拾う）、エラー系（名前に `ERROR` / `FAIL` / `CRASH` を含む）・`PROC_START`・`SNAPSHOT_*`・`DECODER_*`（デコーダーの確保と解放。1 回の再生で数回だけ）は即 fsync（`SyncGate`）。I/O の失敗は握りつぶして `Log.w`（アプリは落とさない）。
+  - 起動時に前回プロセスの最後の 1 行を `PREV_RUN_LAST` として残す（前回が何をして終わったかが分かる。正常終了のマーカーは Android にフックがないので作らない）。未捕捉例外は `CRASH` を 500ms まで待って書いてから元のハンドラーへ渡す。
+  - 低頻度のイベントだけ: アプリ（`PROC_START` / `ACTIVITY_START` / `ACTIVITY_STOP` / `TRIM_MEMORY`）、動画（`VIDEO_OPEN` / `WATCH_OK` / `PREPARE` / `READY`（prepare ごとの最初の 1 回）/ `PLAY_WHEN_READY` / `QUALITY` / `LOOP` / `ENDED` / `ERROR` / `LOAD_FAIL` / `RELEASE`）、生放送（`LIVE_OPEN` / `INFO` / `BLOCKED` / `START` / `STOP` / `STREAM` / `PREPARE` / `READY` / `QUALITY` / `RECOVER` / `ERROR` / `RETRY` / `RELEASE` / `SESSION_STOPPED`）、WebSocket（`data/live/LiveWatchSession`: `LIVE_SOCKET_CONNECT` / `OPEN` / `CLOSING` / `FAIL` / `SILENT`、`LIVE_SEAT_CONNECTED`、`LIVE_CHANGE_STREAM`、`LIVE_RECONNECT`、`LIVE_STREAM_TIMEOUT`、`LIVE_DISCONNECT`）。フレーム単位・セグメント単位のイベントはない。シークと再バッファでは書かない。
+  - **デコーダー**（最重要。`PlayerDiagListener`。`PlayerSession` と `LivePlayerSession` の ExoPlayer に `addAnalyticsListener`、外さない）: `DECODER_INIT kind=video|audio name= init_ms= open=v1a1 player=video|live`、`DECODER_RELEASE`、`VIDEO_FORMAT mime= codecs= size=`（変わったときだけ）、`CODEC_ERROR`、`DROPPED_FRAMES`（1 分に 1 回まで・デコーダー解放時・セッション解放時にまとめて 1 行）。`open=` はそのプレイヤーで「初期化されて解放が来ていないデコーダー」（`v1a1` = 映像 1・音声 1）。`*_RELEASE` / `*_STOP` の `open_decoders=` が `v0a0` でなく、その後に `DECODER_RELEASE` も来ないまま次の `PROC_START` が来たら、デコーダーを持ったままプロセスが消えたと読める。
+- **システムログの保存**（`LogSnapshotter`、`AppContainer.logSnapshots`）: `READ_LOGS` が付与済みのとき `logcat -d -v threadtime -b main,system,crash,events` を ProcessBuilder（IO）で実行し、`diag/logcat-<yyyyMMdd-HHmmss>.txt.gz` に gzip で流し込む（先頭にメタ情報の行、続けて logcat のセクション、`DUMP` が付与済みならさらに `dumpsys media.resource_manager` のセクション。`DUMP` がなければ黙って飛ばす）。新しい 3 つだけ残す（`SnapshotFiles`）。logcat は 20 秒・16 MiB、dumpsys は 10 秒・2 MiB で打ち切る（ウォッチドッグがプロセスを kill して読み取りを解除。途中までのものも有効な gzip として保存し、末尾に `[snapshot truncated: …]`）。一時ファイルに書いて rename し、fsync する。
+  - 自動: どちらのプレイヤーでも `isDecoderInitFailure` のとき `captureAuto`（10 分に 1 回まで = `MinIntervalGate`、実行中なら見送り、許可がなければ何もしない）。保存できたら、エラー画面の文言に `DIAG_SAVED_SUFFIX`（「（診断ログを保存しました）」）を付ける。
+  - 手動: 設定画面の「診断」の「今のログを保存」（`captureNow`。間隔制限なし）。結果、保存先のパス、最後の保存時刻を出す。
+  - 許可の付与は PC から 1 回: `adb shell pm grant com.example.nicotv android.permission.READ_LOGS`（と `…DUMP`）。マニフェストには `tools:ignore="ProtectedPermissions"` で宣言してある（インストール時には付与されない）。
+- 端末内だけ。送信しない。保存したログは他アプリのログも含むので、人に渡すときは中身を確かめる。

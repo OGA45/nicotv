@@ -25,6 +25,10 @@ import com.example.nicotv.data.model.Comment
 import com.example.nicotv.data.model.NicoException
 import com.example.nicotv.data.model.VideoQuality
 import com.example.nicotv.data.model.WatchData
+import com.example.nicotv.diag.Diag
+import com.example.nicotv.diag.DiagNames
+import com.example.nicotv.diag.LogSnapshotter
+import com.example.nicotv.diag.PlayerDiagListener
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +49,7 @@ private const val TAG = "NicoPlayer"
 @OptIn(UnstableApi::class)
 class PlayerSession(
     context: Context,
-    container: AppContainer,
+    private val container: AppContainer,
     val videoId: String,
 ) {
     sealed interface Phase {
@@ -73,6 +77,10 @@ class PlayerSession(
         )
         .setHandleAudioBecomingNoisy(true)
         .build()
+
+    /** Decoder allocate/release journal. Never removed: the callbacks of `player.release()` must still arrive. */
+    private val diagListener = PlayerDiagListener("video")
+    private var readyLogged = false
 
     private val settingsStore = PlayerSettingsStore(context)
 
@@ -113,10 +121,17 @@ class PlayerSession(
 
         override fun onPlayWhenReadyChanged(pwr: Boolean, reason: Int) {
             playWhenReady = pwr
+            Diag.log("VIDEO_PLAY_WHEN_READY", "video" to videoId, "value" to pwr, "reason" to DiagNames.playWhenReadyReason(reason))
         }
 
         override fun onPlaybackStateChanged(state: Int) {
             playbackState = state
+            if (state == Player.STATE_ENDED) {
+                Diag.log("VIDEO_ENDED", "video" to videoId)
+            } else if (state == Player.STATE_READY && !readyLogged) {
+                readyLogged = true // first READY after each prepare only (not every seek / rebuffer)
+                Diag.log("VIDEO_READY", "video" to videoId, "pos_ms" to player.currentPosition)
+            }
         }
 
         override fun onPositionDiscontinuity(
@@ -132,12 +147,15 @@ class PlayerSession(
 
     init {
         player.addListener(listener)
+        player.addAnalyticsListener(diagListener)
+        Diag.log("VIDEO_OPEN", "video" to videoId)
         if (BuildConfig.DEBUG) player.addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger("NicoExo"))
         load(resumeMs = 0L, playWhenReady = true)
     }
 
     fun updateLoop(enabled: Boolean) {
         loop = enabled
+        Diag.log("VIDEO_LOOP", "video" to videoId, "enabled" to enabled)
         settingsStore.loop = enabled
         player.repeatMode = repeatModeFor(enabled)
     }
@@ -161,6 +179,7 @@ class PlayerSession(
                     watch = fresh
                     repo.createHlsUrl(fresh, id)
                 }
+                Diag.log("VIDEO_QUALITY", "video" to videoId, "from" to qualityId, "to" to id, "pos_ms" to pos)
                 qualityId = id
                 prepare(url, pos, pwr)
                 val label = w.videoQualities.firstOrNull { it.id == id }?.label ?: id
@@ -188,16 +207,19 @@ class PlayerSession(
                 val url = repo.createHlsUrl(w, q)
                 qualityId = q ?: w.defaultVideoQualityId
                 Log.i(TAG, "watch ok: $videoId '${w.title}' quality=$qualityId resume=${resumeMs}ms")
+                Diag.log("VIDEO_WATCH_OK", "video" to videoId, "title" to w.title, "quality" to qualityId)
                 prepare(url, resumeMs, playWhenReady)
                 phase = Phase.Ready
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NicoException) {
                 Log.w(TAG, "load failed: ${e.message}", e)
+                Diag.log("VIDEO_LOAD_FAIL", "video" to videoId, "exc" to e.javaClass.simpleName, "msg" to e.message)
                 resumeAtMs = resumeMs
                 phase = Phase.Error(e.message ?: "再生できません")
             } catch (e: Exception) {
                 Log.e(TAG, "load failed", e)
+                Diag.log("VIDEO_LOAD_FAIL", "video" to videoId, "exc" to e.javaClass.simpleName, "msg" to e.message)
                 resumeAtMs = resumeMs
                 phase = Phase.Error("再生できません（${e.javaClass.simpleName}）")
             }
@@ -220,6 +242,8 @@ class PlayerSession(
     }
 
     private fun prepare(url: String, positionMs: Long, playWhenReady: Boolean) {
+        Diag.log("VIDEO_PREPARE", "video" to videoId, "quality" to qualityId, "resume_ms" to positionMs, "play" to playWhenReady)
+        readyLogged = false
         val source = mediaSourceFactory.createMediaSource(MediaItem.fromUri(url))
         // Repeat mode is a player property that survives setMediaSource, but set it here anyway so quality
         // changes, retries and automatic refreshes can never lose it.
@@ -234,6 +258,12 @@ class PlayerSession(
         val http = generateSequence<Throwable>(error) { it.cause }
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         Log.w(TAG, "player error ${error.errorCodeName} http=${http?.responseCode} at ${pos}ms", error)
+        val decoderFailure = isDecoderInitFailure(error)
+        Diag.log(
+            "VIDEO_ERROR", "video" to videoId, "code" to error.errorCodeName, "http" to http?.responseCode,
+            "decoder_failure" to decoderFailure, "pos_ms" to pos, "open_decoders" to diagListener.openDecoders(),
+        )
+        if (decoderFailure) snapshotAfterDecoderFailure()
         val now = SystemClock.elapsedRealtime()
         // Expired domand_bid / content URL (e.g. after a long pause): silently refresh once per minute.
         if (http != null && http.responseCode in REFRESHABLE_CODES &&
@@ -254,11 +284,24 @@ class PlayerSession(
         )
     }
 
+    /** Decoder stuck: save the system log now (rate-limited, needs READ_LOGS) and say so on the error screen. */
+    private fun snapshotAfterDecoderFailure() {
+        scope.launch {
+            val r = container.logSnapshots.captureAuto("decoder_init_failure_video")
+            val p = phase
+            if (r is LogSnapshotter.Result.Saved && p is Phase.Error && p.message == DECODER_STUCK_MESSAGE) {
+                phase = Phase.Error(p.message + DIAG_SAVED_SUFFIX)
+            }
+        }
+    }
+
     private fun postNotice(text: String) {
         notice = SystemClock.elapsedRealtime() to text
     }
 
     fun release() {
+        Diag.log("VIDEO_RELEASE", "video" to videoId, "pos_ms" to player.currentPosition, "open_decoders" to diagListener.openDecoders())
+        diagListener.flushDropped()
         scope.cancel()
         player.removeListener(listener)
         player.release()
