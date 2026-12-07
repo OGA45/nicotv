@@ -1,0 +1,36 @@
+{
+  "program": {
+    "nicoliveProgramId": "lv900000001",
+    "title": "テスト番組 <b>&</b> \"引用\"",
+    "description": "<b>説明</b>",
+    "status": "ON_AIR",
+    "providerType": "channel",
+    "supplier": { "name": "テストチャンネル", "programProviderId": "1" },
+    "openTime": 1796518200, "beginTime": 1796518800,
+    "endTime": 1796624400, "scheduledEndTime": 1796602800,
+    "vposBaseTime": 1796518200,
+    "thumbnail": { "small": "https://example.invalid/s.jpg" },
+    "stream": { "maxQuality": "super_high" },
+    "isFollowerOnly": false,
+    "statistics": { "watchCount": 8037, "commentCount": 1069, "timeshiftReservationCount": 27 },
+    "tag": { "list": [] }
+  },
+  "socialGroup": { "type": "channel", "id": "ch1", "name": "テストグループ", "isPayChannel": false, "isFollowed": false, "isJoined": false },
+  "site": {
+    "frontendId": 9,
+    "relive": {
+      "webSocketUrl": "wss://a.live2.nicovideo.jp/wsapi/v2/watch/1000?audience_token=anonymous-user-dummy_1000_1796600000_sig",
+      "audienceToken": "anonymous-user-dummy",
+      "csrfToken": ""
+    }
+  },
+  "user": { "isLoggedIn": false, "accountType": "non", "allowSensitiveContents": false },
+  "player": { "audienceToken": "anonymous-user-dummy", "streamAllocationType": "premiumHigh" },
+  "userProgramWatch": { "canWatch": true, "expireTime": null, "payment": { "hasTicket": false }, "isCountryRestrictionTarget": false, "country": "JP" },
+  "programWatch": { "condition": { "needLogin": false } },
+  "userProgramReservation": { "isReserved": false },
+  "programTimeshift": { "watchLimit": "Unlimited", "publication": { "status": "Before", "expireTime": 1812121200 }, "reservation": { "expireTime": 1796518800 } },
+  "programTimeshiftWatch": { "condition": { "needReservation": false } },
+  "userProgramTimeshiftWatch": { "status": null },
+  "programAccessControl": { "visibilityType": "public" }
+}

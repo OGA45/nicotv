@@ -42,4 +42,41 @@ class CookieStoreTest {
         assertNull(b.getUserSession())
         assertNull(p.blob)
     }
+
+    @Test
+    fun liveStreamCookieIsSentToDeliveryHostsButNeverPersisted() {
+        val p = MemPersistence()
+        val store = CookieStore(p)
+        store.setUserSession("user_session_123_abc")
+        val blobBefore = p.blob
+        val bid = Cookie.Builder().name("dlive_bid").value("bid123").domain("nicovideo.jp").path("/").secure().build()
+        val foreign = Cookie.Builder().name("x").value("y").domain("example.com").path("/").build()
+        assertEquals(1, store.addSessionCookies(listOf(bid, foreign)))
+        val key = "https://livedelivery.dlive.nicovideo.jp/hlsbid/keys/abc".toHttpUrl()
+        assertEquals(listOf("user_session", "dlive_bid"), store.loadForRequest(key).map { it.name })
+        assertTrue(store.loadForRequest("https://example.com/".toHttpUrl()).isEmpty())
+        assertEquals(blobBefore, p.blob)
+        // A newer one replaces the old value.
+        store.addSessionCookies(listOf(Cookie.Builder().name("dlive_bid").value("bid456").domain("nicovideo.jp").path("/").secure().build()))
+        assertEquals("bid456", store.loadForRequest(key).first { it.name == "dlive_bid" }.value)
+        // Not restored after a restart; cleared by logout.
+        assertTrue(CookieStore(p).loadForRequest(key).none { it.name == "dlive_bid" })
+        store.clear()
+        assertTrue(store.loadForRequest(key).isEmpty())
+    }
+
+    @Test
+    fun sessionCookieShadowsAPersistedOneWithTheSameNameAndDomain() {
+        val store = CookieStore()
+        val live2 = "https://live2.nicovideo.jp/watch/lv1".toHttpUrl()
+        // An old dlive_bid that came in through Set-Cookie (lives in the persisted list).
+        val stale = Cookie.parse(live2, "dlive_bid=old; Domain=nicovideo.jp; Path=/; Secure; Max-Age=3600")!!
+        val other = Cookie.parse(live2, "nicosid=1; Domain=nicovideo.jp; Path=/; Max-Age=3600")!!
+        store.saveFromResponse(live2, listOf(stale, other))
+        store.addSessionCookies(listOf(Cookie.Builder().name("dlive_bid").value("new").domain("nicovideo.jp").path("/").secure().build()))
+        val key = "https://livedelivery.dlive.nicovideo.jp/hlsbid/keys/abc".toHttpUrl()
+        val sent = store.loadForRequest(key)
+        assertEquals(listOf("new"), sent.filter { it.name == "dlive_bid" }.map { it.value })
+        assertTrue(sent.any { it.name == "nicosid" })
+    }
 }

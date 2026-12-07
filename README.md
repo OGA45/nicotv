@@ -5,13 +5,14 @@ Android TV 向けのニコニコ動画クライアント（個人利用・サイ
 - ランキング / 検索 / 動画詳細 / 再生（HLS・AES-128）/ コメントオーバーレイ
 - ログイン（TV 上の WebView、または LAN 経由で `user_session` を送信）
 - 視聴履歴 / マイリスト / あとで見る
+- ニコニコ生放送: 番組一覧（ニコ生ホーム: フォロー中 / 人気 / カテゴリ / 検索 / タイムシフト）と、生放送・タイムシフトの再生（コメント表示つき、閲覧のみ）。ログイン中はタイムシフトの予約と視聴開始（確認ダイアログつき）
 
 非公式 API を利用しているため、予告なく動作しなくなる可能性があります。ダウンロード（保存）機能はありません。
 
 ## 使用している非公式 API
 
 ニコニコが公式に公開している API は「スナップショット検索 API v2」だけです。**このアプリはそれを使っていません**。下の表はどれも、PC 版の Web サイトが内部で使っている非公開のエンドポイントです（2026-12-05 時点で確認）。
-URL・ヘッダーの定義は [`NicoEndpoints.kt`](app/src/main/java/com/example/nicotv/data/remote/NicoEndpoints.kt) の 1 ファイルにまとめてあり、仕様が変わったときはそこと DTO を直します。
+URL・ヘッダーの定義は [`NicoEndpoints.kt`](app/src/main/java/com/example/nicotv/data/remote/NicoEndpoints.kt) の 1 ファイルにまとめてあり、仕様が変わったときはそこと DTO を直します（生放送は [`LiveEndpoints.kt`](app/src/main/java/com/example/nicotv/data/live/LiveEndpoints.kt) と `data/live/` の各ファイル）。
 
 | 用途 | メソッド / エンドポイント | ログイン |
 |---|---|---|
@@ -32,6 +33,16 @@ URL・ヘッダーの定義は [`NicoEndpoints.kt`](app/src/main/java/com/exampl
 | マイリストの中身 | `GET https://nvapi.nicovideo.jp/v1/users/me/mylists/{id}` | 必要 |
 | あとで見る | `GET https://nvapi.nicovideo.jp/v1/users/me/watch-later` | 必要 |
 | ログイン画面（WebView で表示） | `https://account.nicovideo.jp/login?site=niconico` | — |
+| 生放送: 視聴ページ（HTML の `embedded-data` を読む） | `GET https://live.nicovideo.jp/watch/{lvId}` | 不要（ログイン時は権限が反映される） |
+| 生放送: 視聴セッション（WebSocket） | `wss://a.live2.nicovideo.jp/…/watch/…?audience_token=…&frontend_id=9`（URL は視聴ページから。`startWatching` / `keepSeat` / `pong` / `changeStream`） | 不要 |
+| 生放送: 配信（LL-HLS / VOD、AES-128） | `livedelivery.dlive.nicovideo.jp`（生放送）、`assetdelivery.dlive.nicovideo.jp` / `asset*.dlive.nicovideo.jp`（タイムシフト）。鍵だけ Cookie `dlive_bid` が必要 | 不要 |
+| 生放送: コメント（NDGR、protobuf） | `GET https://mpn.live.nicovideo.jp/api/view/v4/{token}?at=now\|{epoch秒}`、`GET https://mpn.live.nicovideo.jp/data/segment/v4/…` | 不要 |
+| タイムシフト予約 / 視聴開始（未確認） | `POST` / `PATCH https://live2.nicovideo.jp/api/v2/programs/{lvId}/timeshift/reservation`（`X-Frontend-Id: 9`。ユーザーが確認ダイアログで選んだときだけ） | 必要 |
+| ニコ生: 人気（放送中ランキング。HTML の `embedded-data` を解析） | `GET https://live.nicovideo.jp/ranking` | 不要 |
+| ニコ生: カテゴリ別の放送中 | `GET https://live.nicovideo.jp/front/api/pages/recent/v1/programs?tab=common\|try\|live\|req\|face\|totu\|vtuber&offset={0 始まりのページ番号}&sortOrder=recentDesc` | 不要 |
+| ニコ生: 番組検索（放送中 / タイムシフト） | `GET https://live.nicovideo.jp/front/api/pages/search/v1/programs?keyword=…&status=onair&page=…`（タイムシフトは `status=past&timeshiftIsAvailable=true`） | 不要 |
+| ニコ生: フォロー中の放送中番組（未確認） | `GET https://papi.live.nicovideo.jp/api/relive/notifybox.content.php?page=1&rows=100`（読めなければ `GET https://live.nicovideo.jp/front/api/pages/follow/v1/programs`） | 必要 |
+| ニコ生: タイムシフト予約の一覧（未確認。HTML の `embedded-data` を解析） | `GET https://live.nicovideo.jp/embed/timeshift-reservations` | 必要 |
 
 ### 投稿者ページの注意
 
@@ -50,6 +61,17 @@ URL・ヘッダーの定義は [`NicoEndpoints.kt`](app/src/main/java/com/exampl
 3. Media3（ExoPlayer）で HLS を再生する。AES-128 の鍵の取得には `domand_bid` が必要。Cookie なしでは 403 になる。
 4. プレイヤーの設定メニュー（上キー）に「ループ再生」の ON/OFF がある。ON のあいだは `REPEAT_MODE_ONE` で、再生終了後に先頭へ戻って繰り返す（コメントも頭から流れ直す）。設定は保存され、動画をまたいでアプリ再起動後も残る。ON のときは操作表示の右下に「ループ」と出る。
 
+### 生放送とタイムシフト
+
+- 調査結果は [docs/LIVE.md](docs/LIVE.md)。視聴ページの `embedded-data` から WebSocket の URL を取り、`startWatching` で HLS の URL とコメントサーバーの URL を受け取る。生放送とタイムシフトは同じ流れ。
+- 生放送は目標遅延 10 秒で、完成した 3 秒のセグメントだけを読む通常の HLS として再生する（LL-HLS のパートは鍵の切り替え時に壊れるため。`LiveClock.kt` の `LIVE_TARGET_OFFSET_MS`）。操作表示には「LIVE」、経過時間、来場者数・コメント数を出す。シークはない。決定で一時停止、もう一度押すとライブの位置に戻る。
+- タイムシフトは動画と同じようにシークできる。長い番組ほどプレイリストが大きい（26 時間の番組で約 33,000 行）ので、プレイヤーを準備し直すのは開始・画質変更・URL の期限切れのときだけ。
+- 画質は使える最高画質が初期値。設定メニュー（上キー）で「自動」やほかの画質に切り替えられる。
+- コメントは NDGR（protobuf）を手書きの最小デコーダーで読む。フィールド番号は [n-air-app/nicolive-comment-protobuf](https://github.com/n-air-app/nicolive-comment-protobuf)（MIT License, Copyright (c) 2024 n-air-app）による。生放送は自分の映像が投稿時の映像に追いつくまで待ってから流す（最大 10 秒）。
+- 視聴できない番組（放送前、タイムシフトなし・公開前・期限切れ、予約が必要、有料、会員限定など）は理由を表示する。タイムシフトの予約と視聴開始はログイン中だけ、確認ダイアログで選んだときだけ行う（自動では呼ばない）。
+- ホームに戻る（アプリが裏に回る）と、視聴セッション（座席）とコメントの接続を閉じ、戻ったときに接続し直す。
+- 番組はサイドメニューの「ニコ生」（フォロー中・人気・カテゴリ・検索・タイムシフト予約）から開く。
+
 ### 動画詳細からのタグ検索
 
 - 動画詳細のタグは、横スクロールするチップ（再生ボタンの下）になっていて、決定でそのタグの完全一致検索（`tag=`）を開く。結果は並び替え付きのグリッドで、動画を選ぶと詳細へ進む。タグ検索はキーワードの検索履歴には残らない。
@@ -62,12 +84,15 @@ URL・ヘッダーの定義は [`NicoEndpoints.kt`](app/src/main/java/com/exampl
 - Cookie:
   - `user_session`：ログイン用。`nicovideo.jp` 以外には送らない。
   - `domand_bid`：配信の鍵を取得するため。
+  - `dlive_bid`：生放送の配信の鍵を取得するため。WebSocket の `stream` メッセージで受け取り、メモリにだけ持つ（保存しない）。
+- 生放送のホスト（`live.nicovideo.jp`、`*.live2.nicovideo.jp`、`*.dlive.nicovideo.jp` など）には `X-Frontend-Id: 6` を付けない。予約 API にだけ `X-Frontend-Id: 9` を付ける。WebSocket とコメントの取得には `Origin: https://live.nicovideo.jp` を付ける。
 
 ### 参考にした実装
 
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) の `yt_dlp/extractor/niconico.py`
 - [kongyo2/niconicojs](https://github.com/kongyo2/niconicojs)
-- [tor4kichi/Hohoema](https://github.com/tor4kichi/Hohoema)
+- [tor4kichi/Hohoema](https://github.com/tor4kichi/Hohoema)（生放送の予約 API は同じ作者の NiconicoToolkit）
+- 生放送: [tsukumijima/NDGRClient](https://github.com/tsukumijima/NDGRClient)、[n-air-app/nicolive-comment-protobuf](https://github.com/n-air-app/nicolive-comment-protobuf)、PC 版視聴ページの JS
 
 ### 注意
 

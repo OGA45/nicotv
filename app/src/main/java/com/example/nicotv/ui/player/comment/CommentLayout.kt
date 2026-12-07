@@ -1,6 +1,7 @@
 package com.example.nicotv.ui.player.comment
 
 import com.example.nicotv.data.model.Comment
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -40,6 +41,11 @@ class CommentLayout(
     val maxDurationMs: Long,
     /** Diagnostics: how many comments were dropped because no lane was free / cap reached. */
     val dropped: Int,
+    /**
+     * Stable per-comment ids for layouts built incrementally ([CommentLayoutBuilder.extend]); null for static
+     * layouts. Lets the renderer keep a comment's recorded RenderNode across layout updates.
+     */
+    val ids: LongArray? = null,
 ) {
     /** Index of the first comment whose start >= [t]. */
     fun lowerBound(t: Long): Int {
@@ -50,6 +56,17 @@ class CommentLayout(
             if (start[mid] < t) lo = mid + 1 else hi = mid
         }
         return lo
+    }
+
+    /** Index of the comment with stable id [id] whose start is [startMs], or -1 (needs [ids]). */
+    fun indexOfId(id: Long, startMs: Long): Int {
+        val ids = ids ?: return -1
+        var i = lowerBound(startMs)
+        while (i < count && start[i] == startMs) {
+            if (ids[i] == id) return i
+            i++
+        }
+        return -1
     }
 
     /** Pure function of player time. Only valid for start[i] <= t < end[i]. */
@@ -165,6 +182,53 @@ object CommentLayoutBuilder {
     private const val NAKA_PREROLL_MS = 1_000L
     private const val MAX_LINES = 40
 
+    /** Source of [CommentLayout.ids] for incremental layouts (unique per process). */
+    private val nextId = AtomicLong(1)
+
+    private class Item(
+        val start: Long, val end: Long, val pos: Byte, val color: Int, val lines: Array<String>,
+        val fontPx: Float, val lineH: Float, val w: Float, val h: Float, val stroke: Float, val owner: Boolean,
+    ) {
+        var y = 0f
+        var id = 0L
+    }
+
+    /** One comment -> its timing and size (null if it is not displayable). Shared by [build] and [extend]. */
+    private fun toItem(c: Comment, W: Float, H: Float, scale: Float, measure: (String) -> Float): Item? {
+        if (c.fork == "owner" && c.body.startsWith("/")) return null // legacy owner scripts
+        val st = CommentCommands.parse(c.commands)
+        if (st.invisible) return null
+        val text = c.body.replace("\r\n", "\n").replace('\r', '\n').replace('\t', ' ').trim('\n')
+        if (text.isBlank()) return null
+        var lines = text.split('\n')
+        if (lines.size > MAX_LINES) lines = lines.subList(0, MAX_LINES)
+        val lineArr = lines.toTypedArray()
+
+        var font = H * REF_FONT[st.size] / REF_HEIGHT * scale
+        if (lineArr.size >= RESIZE_LINES[st.size]) font *= 0.5f
+        var maxW100 = 0f
+        for (l in lineArr) maxW100 = max(maxW100, measure(l))
+        fun widthFor(f: Float) = maxW100 * f / 100f + strokeFor(f)
+        fun heightFor(f: Float) = lineArr.size * f * LINE_FACTOR
+        // Fixed comments wider than the screen shrink to fit; anything taller than the screen shrinks too.
+        if (st.pos != CommentLayout.POS_NAKA && widthFor(font) > W) font *= W / widthFor(font)
+        if (heightFor(font) > H) font *= H / heightFor(font)
+
+        val start: Long
+        val end: Long
+        if (st.pos == CommentLayout.POS_NAKA) {
+            start = c.vposMs - NAKA_PREROLL_MS
+            end = c.vposMs + st.durationMs
+        } else {
+            start = c.vposMs
+            end = c.vposMs + st.durationMs
+        }
+        return Item(
+            start, end, st.pos, st.color, lineArr, font, font * LINE_FACTOR,
+            widthFor(font), heightFor(font), strokeFor(font), c.fork == "owner",
+        )
+    }
+
     /**
      * @param measure width of a single line at font size 100px (scaled linearly for other sizes).
      * @param ascentPer100 / descentPer100 font metrics at 100px (ascent negative, as in Paint.FontMetrics).
@@ -182,48 +246,8 @@ object CommentLayoutBuilder {
         val W = width.toFloat()
         val H = height.toFloat()
 
-        class Item(
-            val start: Long, val end: Long, val pos: Byte, val color: Int, val lines: Array<String>,
-            val fontPx: Float, val lineH: Float, val w: Float, val h: Float, val stroke: Float, val owner: Boolean,
-        ) {
-            var y = 0f
-        }
-
         val items = ArrayList<Item>(comments.size)
-        for (c in comments) {
-            if (c.fork == "owner" && c.body.startsWith("/")) continue // legacy owner scripts
-            val st = CommentCommands.parse(c.commands)
-            if (st.invisible) continue
-            val text = c.body.replace("\r\n", "\n").replace('\r', '\n').replace('\t', ' ').trim('\n')
-            if (text.isBlank()) continue
-            var lines = text.split('\n')
-            if (lines.size > MAX_LINES) lines = lines.subList(0, MAX_LINES)
-            val lineArr = lines.toTypedArray()
-
-            var font = H * REF_FONT[st.size] / REF_HEIGHT * scale
-            if (lineArr.size >= RESIZE_LINES[st.size]) font *= 0.5f
-            var maxW100 = 0f
-            for (l in lineArr) maxW100 = max(maxW100, measure(l))
-            fun widthFor(f: Float) = maxW100 * f / 100f + strokeFor(f)
-            fun heightFor(f: Float) = lineArr.size * f * LINE_FACTOR
-            // Fixed comments wider than the screen shrink to fit; anything taller than the screen shrinks too.
-            if (st.pos != CommentLayout.POS_NAKA && widthFor(font) > W) font *= W / widthFor(font)
-            if (heightFor(font) > H) font *= H / heightFor(font)
-
-            val start: Long
-            val end: Long
-            if (st.pos == CommentLayout.POS_NAKA) {
-                start = c.vposMs - NAKA_PREROLL_MS
-                end = c.vposMs + st.durationMs
-            } else {
-                start = c.vposMs
-                end = c.vposMs + st.durationMs
-            }
-            items += Item(
-                start, end, st.pos, st.color, lineArr, font, font * LINE_FACTOR,
-                widthFor(font), heightFor(font), strokeFor(font), c.fork == "owner",
-            )
-        }
+        for (c in comments) toItem(c, W, H, scale, measure)?.let(items::add)
         // Stable sort by start; owner comments win ties so they get lanes first.
         items.sortWith(compareBy<Item> { it.start }.thenBy { if (it.owner) 0 else 1 })
 
@@ -254,7 +278,101 @@ object CommentLayoutBuilder {
             }
             placed += c
         }
+        return toLayout(placed, width, height, ascentPer100, descentPer100, dropped, withIds = false)
+    }
 
+    /**
+     * Incremental layout for streamed comments (live / timeshift): keeps every comment of [base] that is still on
+     * screen at or after [dropBeforeMs] with its lane (so nothing on screen moves), drops the rest (bounded memory),
+     * and places [added] around them. A new comment may start before already-placed ones (comments arrive in any
+     * order), so collisions are checked against every placed comment whose time range overlaps.
+     *
+     * Building from [CommentLayout.EMPTY] in one call, or in batches that arrive in time order, gives the same
+     * placement as [build]. A [base] of another size (or a static layout) is discarded.
+     */
+    fun extend(
+        base: CommentLayout,
+        added: List<Comment>,
+        dropBeforeMs: Long,
+        width: Int,
+        height: Int,
+        scale: Float,
+        measure: (String) -> Float,
+        ascentPer100: Float,
+        descentPer100: Float,
+    ): CommentLayout {
+        if (width <= 0 || height <= 0) return CommentLayout.EMPTY
+        val W = width.toFloat()
+        val H = height.toFloat()
+
+        // Placed comments, sorted by start (ties: earlier placement first).
+        val work = ArrayList<Item>(base.count + added.size)
+        val baseIds = base.ids
+        if (baseIds != null && base.width == width && base.height == height) {
+            for (i in 0 until base.count) {
+                if (base.end[i] <= dropBeforeMs) continue
+                work += Item(
+                    base.start[i], base.end[i], base.pos[i], base.color[i], base.lines[i], base.fontPx[i],
+                    base.lineHeight[i], base.w[i], base.h[i], base.strokePx[i], owner = false,
+                ).also { it.y = base.y[i]; it.id = baseIds[i] }
+            }
+        }
+        var maxDur = 0L
+        for (p in work) maxDur = max(maxDur, p.end - p.start)
+
+        val news = ArrayList<Item>(added.size)
+        for (c in added) toItem(c, W, H, scale, measure)?.takeIf { it.end > dropBeforeMs }?.let(news::add)
+        news.sortWith(compareBy<Item> { it.start }.thenBy { if (it.owner) 0 else 1 })
+
+        var dropped = 0
+        val candidates = ArrayList<Item>()
+        for (c in news) {
+            // Everything that can overlap c in time: start in (c.start - maxDur, c.end).
+            val from = lowerBound(work, c.start - maxDur)
+            var visibleAtStart = 0
+            candidates.clear()
+            var k = from
+            while (k < work.size && work[k].start < c.end) {
+                val p = work[k]
+                if (p.end > c.start) {
+                    if (p.start <= c.start) visibleAtStart++
+                    if (p.pos == c.pos) candidates += p
+                }
+                k++
+            }
+            if (visibleAtStart >= CommentLayout.MAX_ON_SCREEN) { dropped++; continue }
+            val y = when (c.pos) {
+                CommentLayout.POS_NAKA -> placeTopDown(c.h, H, candidates, { it.y }, { it.h }) { p ->
+                    if (p.start <= c.start) nakaCollide(p.start, p.end, p.w, c.start, c.end, c.w, W)
+                    else nakaCollide(c.start, c.end, c.w, p.start, p.end, p.w, W)
+                }
+                CommentLayout.POS_UE -> placeTopDown(c.h, H, candidates, { it.y }, { it.h }) { true }
+                else -> placeBottomUp(c.h, H, candidates, { it.y }, { it.h })
+            }
+            if (y == null) { dropped++; continue }
+            c.y = y
+            c.id = nextId.getAndIncrement()
+            work.add(lowerBound(work, c.start + 1), c) // after every item with the same start
+            maxDur = max(maxDur, c.end - c.start)
+        }
+        return toLayout(work, width, height, ascentPer100, descentPer100, dropped, withIds = true)
+    }
+
+    /** First index in [items] (sorted by start) whose start >= [t]. */
+    private fun lowerBound(items: List<Item>, t: Long): Int {
+        var lo = 0
+        var hi = items.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (items[mid].start < t) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    private fun toLayout(
+        placed: List<Item>, width: Int, height: Int, ascentPer100: Float, descentPer100: Float, dropped: Int,
+        withIds: Boolean,
+    ): CommentLayout {
         val n = placed.size
         val start = LongArray(n)
         val end = LongArray(n)
@@ -269,6 +387,7 @@ object CommentLayoutBuilder {
         val color = IntArray(n)
         val outline = IntArray(n)
         val lines = arrayOfNulls<Array<String>>(n)
+        val ids = if (withIds) LongArray(n) else null
         var maxDur = 0L
         val textH100 = descentPer100 - ascentPer100
         for ((i, c) in placed.withIndex()) {
@@ -276,6 +395,7 @@ object CommentLayoutBuilder {
             font[i] = c.fontPx; lineH[i] = c.lineH; stroke[i] = c.stroke; color[i] = c.color
             outline[i] = outlineFor(c.color)
             lines[i] = c.lines
+            ids?.set(i, c.id)
             val k = c.fontPx / 100f
             base0[i] = (c.lineH - textH100 * k) / 2f - ascentPer100 * k
             maxDur = max(maxDur, c.end - c.start)
@@ -283,7 +403,7 @@ object CommentLayoutBuilder {
         @Suppress("UNCHECKED_CAST")
         return CommentLayout(
             width, height, n, start, end, pos, y, w, h, font, lineH, base0, stroke, color, outline,
-            lines as Array<Array<String>>, maxDur, dropped,
+            lines as Array<Array<String>>, maxDur, dropped, ids,
         )
     }
 

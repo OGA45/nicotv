@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -36,6 +37,7 @@ private data class Section(val route: String, val label: String, val icon: Image
 private val sections = listOf(
     Section(Routes.HOME, "ホーム", Icons.Default.Home),
     Section(Routes.SEARCH, "検索", Icons.Default.Search),
+    Section(Routes.LIVE_HOME, "ニコ生", Icons.Default.LiveTv),
     Section(Routes.HISTORY, "視聴履歴", Icons.Default.History),
     Section(Routes.MYLISTS, "マイリスト", Icons.Default.Bookmarks),
     Section(Routes.WATCH_LATER, "あとで見る", Icons.Default.Schedule),

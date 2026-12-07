@@ -53,9 +53,18 @@ app/src/main/java/com/example/nicotv/
     auth/CookieStore.kt        [A] 永続 CookieJar（DataStore バックエンド）
     auth/AuthRepository.kt     [A] ログイン状態・user_session の保存/取得/ログアウト
     repo/*.kt                  [A] VideoRepository, UserRepository など
+    live/                      [L] ニコニコ生放送（Android に依存しない純粋な JVM コード）
+      LiveEndpoints.kt             URL・ヘッダー（frontend_id 9）・ライブ用ホストの判定
+      LiveModels.kt                LiveWatchInfo / LiveAvailability（視聴できない理由と日本語）/ LiveQualities / LiveTime
+      LiveWatchPageParser.kt       視聴ページの embedded-data → LiveWatchInfo
+      LiveRepository.kt            視聴ページの取得、タイムシフト予約（POST）・視聴開始（PATCH）
+      LiveProtocol.kt              WebSocket メッセージの解析・送信文、状態機械 LiveSocketMachine（I/O なし）
+      LiveWatchSession.kt          OkHttp WebSocket の実行役（keepSeat・pong・再接続・90 秒無通信の検知）
+      NdgrProto.kt / NdgrClient.kt コメント（NDGR）の手書き protobuf デコーダーと取得（生放送の長期接続、タイムシフトの先読み）
   ui/
     NicoTvRoot.kt, nav/, theme/, home/, search/, library/, detail/, uploader/, components/   [B1: UI]
     player/                    [B2: プレイヤー + コメント描画]
+    live/player/               [L] 生放送・タイムシフトのプレイヤー（LiveWatchScreen, LivePlayerSession, LiveClock）
     login/                     [B3: ログイン画面]
 ```
 
@@ -67,7 +76,13 @@ app/src/main/java/com/example/nicotv/
 
 // ui/login/LoginScreen.kt     (B3 が実装)
 @Composable fun LoginScreen(onLoggedIn: () -> Unit, onBack: () -> Unit)
+
+// ui/live/player/LiveWatchScreen.kt   (生放送の再生。番組一覧からは Routes.live(programId) で開く)
+@Composable fun LiveWatchScreen(programId: String, onBack: () -> Unit)
 ```
+
+ルート（`ui/nav/Routes.kt`）: `home` / `search` / `history` / `mylists` / `mylist/{id}` / `watchLater` / `settings` / `detail/{videoId}` / `player/{videoId}` / `login` / `uploader/{type}/{id}` / `tag/{tag}` / **`live/{programId}`**（`lv…`。`LiveEndpoints.isValidProgramId` で検査）。
+番組は「ニコ生」ホームの一覧から開く（外部から番組を開く入口は設けない）。
 各画面は `LocalContext.current.applicationContext as NicoTvApp` から `container` を取得して Repository を使う（ViewModel の生成も各画面の中で行う）。
 
 ## ニコニコ API（2026-12-05 時点の調査結果。ゲストで実際にアクセスして確認済み）
@@ -118,7 +133,7 @@ User-Agent は一般的なブラウザ UA を使う。ログイン中は Cookie 
 3. ログアウト: Cookie を削除し、WebView の CookieManager もクリアする。
 
 ## UI（B1）
-- 左側にナビゲーションドロワー（tv-material `NavigationDrawer`）: ホーム / 検索 / 履歴 / マイリスト / あとで見る / 設定（ログイン・ログアウト）
+- 左側にナビゲーションドロワー（tv-material `NavigationDrawer`）: ホーム / 検索 / ニコ生 / 履歴 / マイリスト / あとで見る / 設定（ログイン・ログアウト）
 - ホーム: ランキング（総合 24 時間、総合毎時、主要ジャンル数個）をジャンルごとに横スクロールの行で表示
 - 動画カード: サムネイル、タイトル、再生数、コメント数、長さ、投稿日
 - 動画詳細: タイトル、投稿者（アイコン＋名前のボタン → 投稿者ページ。投稿者不明ならボタンなし）、説明文（HTML を除去）、統計、「再生」ボタン（初期フォーカス）→ PlayerScreen、タグ（全件を横スクロールの `LazyRow` のフォーカス可能なチップにして、再生ボタンの下に置く。決定でタグ検索へ）。別画面から戻ったときは、直前にフォーカスしていた要素（再生 / 投稿者 / タグ）にフォーカスを戻す。
@@ -134,3 +149,26 @@ User-Agent は一般的なブラウザ UA を使う。ログイン中は Cookie 
 - ループ再生: 設定メニュー（上キー）の「ループ再生」ON/OFF（`PlayerSettingsStore`、SharedPreferences `nicotv_player` の `loop_enabled`。動画をまたいで・再起動後も保持）。ON のときは ExoPlayer の `repeatMode = REPEAT_MODE_ONE`（`PlayerSession.prepare` のたびに再設定するので、画質変更・再試行・自動更新でも失われない）。このとき `STATE_ENDED` は来ない（OFF のときの動作は従来どおり）。終了→先頭への戻りは `onPositionDiscontinuity`（AUTO_TRANSITION）で `positionVersion` が増え、コメントの時刻（`CommentClock.step`）は 250ms を超える差を後ろ向きでも即追従するので、2 周目も頭からコメントが流れる。操作表示の右下のステータス行に「ループ」と出る。
 - 画質: 利用可能な最高画質を初期値にし（プレミアム会員なら 1080p、それ以外は 720p まで）、メニューで切り替える（access-rights を取り直す）
 - 一時停止・シーク時にコメントの位置が破綻しないこと（位置はプレイヤー時刻から純関数で計算する）
+
+## 生放送・タイムシフト（`data/live/`, `ui/live/player/`）
+仕様と確認状況は [LIVE.md](LIVE.md)。ここは実装の要点だけ。
+- 流れ: 視聴ページ `live.nicovideo.jp/watch/{lv}` の `embedded-data`（共有 OkHttpClient なので、ログイン中は `user_session` が付く）→ `LiveAvailability` で判定 → WebSocket（`LiveWatchSession`）で `startWatching` → `stream` で ExoPlayer、`messageServer` で NDGR コメント。
+- 視聴できないとき（放送前・タイムシフトなし／公開前／期限切れ・予約が必要・有料・会員限定・フォロワー限定・ログイン必須・地域制限）は理由と「戻る」を出す。ログイン中に予約が必要なら「タイムシフト予約する」、予約済みなら「視聴を開始する」。**どちらも確認ダイアログ（初期フォーカスはキャンセル）で明示的に選んだときだけ** API を呼ぶ（自動では呼ばない）。
+- WebSocket: `ping` に `pong`、`seat.keepIntervalSec` ごとに `keepSeat`。`reconnect` は新しいトークンで再接続、切断・失敗は 2 → 5 → 10 秒で最大 3 回（視聴ページを読み直して URL を取り直す）、だめなら「再試行」。`disconnect` は理由を日本語で出して止める。90 秒何も届かなければ切れたとみなす。プロトコルの判断は `LiveSocketMachine`（I/O なし、単体テストあり）。
+- ライフサイクル: 画面を離れる・`ON_STOP` で WebSocket を閉じ（1000）、コメントの長期接続をキャンセルし、プレイヤーを `stop()`。`ON_START` で視聴ページから取り直す。タイムシフトは同じ位置から再開。
+- 再生: `HlsMediaSource` + 共有 OkHttpClient（`PlayerSession` と同じ）。生放送は `MediaItem.LiveConfiguration` の目標遅延 `LIVE_TARGET_OFFSET_MS`（`LiveClock.kt`、10 秒）。LL-HLS のタグはプレイリストから除き、完成したセグメントだけを読む（鍵の切り替え時に先読みパートが古い鍵で復号されるため。docs/LIVE.md §9）。再生中のソースエラーは 5 分に 3 回まで自動で取り直す。タイムシフトは VOD としてシーク（`SeekController` とプログレスバーを流用）。画質は `stream.availableQualities` と「自動」（abr）を設定メニュー（`PlayerMenu`、ループ行は非表示）に出し、`changeStream` で切り替える。初期値は使える最高画質（動画と同じ方針）。署名付き URL・鍵が 401/403/404/410 なら、同じ画質の `changeStream` で取り直す（1 分に 1 回まで）。
+- コメント: `CommentOverlay` は時計（`CommentTimeSource`）と、増えていくコメント列（`CommentStream` / `CommentFeed`）も受け取れる。増分レイアウト `CommentLayoutBuilder.extend` は新しいコメントだけを計測・配置し、表示中のコメントはレーンと RenderNode（安定 ID で引き継ぐ）を保つ。画面から消えたものは捨てる（フィードは最新 1000 件まで）。動画のコメント（`CommentOverlay(player, comments, …)` と `build`）の動作は変えていない。
+  - 時計: `windowStartTimeMs`（EXT-X-PROGRAM-DATE-TIME）+ `currentPosition` − `vposBaseTime`。生放送の新着は「自分の映像が投稿時の映像に追いつくまで待つ（最大 10 秒）」、8 秒以上古いものは出さない。
+  - タイムシフト: 再生位置の `?at=` で取得し、30 秒先まで先読み。シークしたら表示を空にして新しい位置から取り直す。`meta.id` で重複を除く。
+- Cookie: `stream.cookies` の `dlive_bid`（鍵の取得に必要）は `CookieStore.addSessionCookies` でメモリにだけ入れる（永続化しない。`nicovideo.jp` 宛てのものだけ受け付ける）。ライブ用ホスト（`*.live.nicovideo.jp`, `*.live2.nicovideo.jp`, `*.dlive.nicovideo.jp`）には動画サイト用の `X-Frontend-Id: 6` を付けない（予約 API には `X-Frontend-Id: 9` を個別に付ける）。
+
+## ニコ生ホーム（番組一覧。`ui/live/list/`, `data/live/LiveProgram*.kt`）
+- ルート `liveHome`（ナビの「ニコ生」、検索の次）。番組を選ぶと `Routes.live(lv…)`（`live/{programId}` → `LiveWatchScreen`）へ進む。
+- タブ（チップ）: **フォロー中**（要ログイン）/ **人気** / **カテゴリ** / **検索** / **タイムシフト**（要ログイン）。既定のタブは、ログイン中ならフォロー中、そうでなければ人気（保存済みセッションがあれば先に確認してから決める）。未ログインでログイン専用タブを開くと `LoginGate`（「ログインが必要です」+ ボタン。フォーカスはチップに残す）。
+  - 人気: `/ranking` の HTML（`LiveProgramListParser.parseRanking`、公式・チャンネル → ユーザーの順）。ページなし。
+  - カテゴリ: 一般 / やってみた / ゲーム（`tab=live`）/ 動画紹介 / 顔出し / 凸待ち / VTuber のチップ。`recent` API を 70 件ずつ（`offset` は 0 始まりのページ番号）。
+  - 検索: キーワード欄（`ui/components/SearchBox`。動画検索と共用）+ 「放送中」「タイムシフト」の切り替え（`timeshiftIsAvailable=true`）。40 件ずつ。履歴は持たない。
+  - フォロー中: `notifybox.content.php`（公式ヘッダーと同じ）、読めなければ `front/api/pages/follow/v1/programs`。タイムシフト: `/embed/timeshift-reservations`（各カードに「視聴可 ・ 〇月〇日 まで」「視聴期限切れ」など）。どちらもログイン時の応答は未確認なので、読めなければ「一覧を読み込めませんでした」+ 再試行。
+- 読み込みは選んだタブだけ・1 リクエストずつ（`LiveHomeViewModel.ensureLoaded`）。先読みも自動更新もなし。読み込み済みのタブは保持し、選び直したとき・画面に戻ったときに 5 分以上たっていれば読み直す。タブを離れるときは読み込み中のリクエストをキャンセルする。
+- カード（`ProgramCard`、`VideoCard` と同じ作り）: サムネイル + バッジ（LIVE=放送中 / TS=放送終了・タイムシフト / 予定=放送前）、タイトル（2 行）、提供者、視聴数・コメント数、経過時間（放送中）または開始日時。
+- フォーカス: 一覧が最初に読めたとき、または再生画面から戻ったときは、グリッドの最後にフォーカスしていたカード（`PagedPrograms.lastFocusIndex`）にフォーカスする。タブ・カテゴリ・検索欄を触ったあとは、読み込みが終わってもフォーカスを奪わない（`UploaderScreen` と同じ方針）。

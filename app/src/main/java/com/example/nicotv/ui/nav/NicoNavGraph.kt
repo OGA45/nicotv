@@ -14,6 +14,8 @@ import com.example.nicotv.ui.library.HistoryScreen
 import com.example.nicotv.ui.library.MylistItemsScreen
 import com.example.nicotv.ui.library.MylistsScreen
 import com.example.nicotv.ui.library.WatchLaterScreen
+import com.example.nicotv.ui.live.list.LiveHomeScreen
+import com.example.nicotv.ui.live.player.LiveWatchScreen
 import com.example.nicotv.ui.login.LoginScreen
 import com.example.nicotv.ui.player.PlayerScreen
 import com.example.nicotv.ui.search.SearchScreen
@@ -42,6 +44,11 @@ fun NicoNavGraph() {
         }
         composable(Routes.SEARCH) {
             MainScaffold(Routes.SEARCH, nav) { SearchScreen(onVideoClick = openVideo) }
+        }
+        composable(Routes.LIVE_HOME) {
+            MainScaffold(Routes.LIVE_HOME, nav) {
+                LiveHomeScreen(onProgramClick = { nav.navigate(Routes.live(it)) }, onLogin = openLogin)
+            }
         }
         composable(Routes.HISTORY) {
             MainScaffold(Routes.HISTORY, nav) { HistoryScreen(onVideoClick = openVideo, onLogin = openLogin) }
@@ -106,6 +113,15 @@ fun NicoNavGraph() {
         ) { entry ->
             PlayerScreen(
                 videoId = entry.arguments?.getString("videoId").orEmpty(),
+                onBack = { nav.popBackStack() },
+            )
+        }
+        composable(
+            Routes.LIVE,
+            arguments = listOf(navArgument("programId") { type = NavType.StringType }),
+        ) { entry ->
+            LiveWatchScreen(
+                programId = entry.arguments?.getString("programId").orEmpty(),
                 onBack = { nav.popBackStack() },
             )
         }

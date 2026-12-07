@@ -37,6 +37,8 @@ class CookieStore(private val persistence: CookiePersistence? = null) : CookieJa
 
     private val lock = Any()
     private val cookies = ArrayList<Cookie>()
+    /** Cookies handed to us outside Set-Cookie (live `stream.cookies` -> dlive_bid). Memory only, never persisted. */
+    private val sessionCookies = ArrayList<Cookie>()
 
     private var loaded = false
 
@@ -75,7 +77,35 @@ class CookieStore(private val persistence: CookiePersistence? = null) : CookieJa
         val before = this.cookies.size
         this.cookies.removeAll { it.isExpired() }
         if (this.cookies.size != before) persist()
-        this.cookies.filter { it.matches(url) }
+        sessionCookies.removeAll { it.isExpired() }
+        val sent = this.cookies.filter { it.matches(url) }
+        if (sessionCookies.isEmpty()) {
+            sent
+        } else {
+            // A session cookie replaces a persisted one with the same name and domain (e.g. an old dlive_bid that
+            // arrived via Set-Cookie): never send both.
+            sent.filter { p -> sessionCookies.none { it.name == p.name && it.domain == p.domain } } +
+                sessionCookies.filter { it.matches(url) }
+        }
+    }
+
+    /**
+     * Adds cookies that arrive outside an HTTP response, e.g. `dlive_bid` from the live WebSocket `stream` message
+     * (needed for the live HLS AES key). Kept in memory only (a new one comes with every stream), not persisted.
+     * Only header-safe cookies for nicovideo.jp (or its subdomains) are accepted; returns how many were added.
+     */
+    fun addSessionCookies(cookies: List<Cookie>): Int = synchronized(lock) {
+        ensureLoaded()
+        var added = 0
+        for (c in cookies) {
+            val d = c.domain.lowercase()
+            val nico = d == NicoEndpoints.COOKIE_DOMAIN || d.endsWith("." + NicoEndpoints.COOKIE_DOMAIN)
+            if (!nico || !isHeaderSafe(c.name) || !isHeaderSafe(c.value) || c.isExpired()) continue
+            sessionCookies.removeAll { it.name == c.name && it.domain == c.domain && it.path == c.path }
+            sessionCookies.add(c)
+            added++
+        }
+        added
     }
 
     /** Current `user_session` value or null. */
@@ -122,6 +152,7 @@ class CookieStore(private val persistence: CookiePersistence? = null) : CookieJa
         synchronized(lock) {
         ensureLoaded()
             cookies.clear()
+            sessionCookies.clear()
             persist()
         }
     }

@@ -15,10 +15,11 @@ import com.example.nicotv.ui.components.MessageBox
 
 /**
  * Shows [content] when logged in. When logged out but a stored session cookie exists (startup refresh may not have
- * finished / failed), refreshes once before showing the logged-out message.
+ * finished / failed), refreshes once before showing the logged-out message. [requestFocus] false keeps focus where
+ * it is (e.g. on a tab chip row above) instead of moving it to the login button.
  */
 @Composable
-fun LoginGate(onLogin: () -> Unit, content: @Composable () -> Unit) {
+fun LoginGate(onLogin: () -> Unit, requestFocus: Boolean = true, content: @Composable () -> Unit) {
     val container = (LocalContext.current.applicationContext as NicoTvApp).container
     val auth by container.authRepository.state.collectAsState()
     var refreshing by remember {
@@ -33,6 +34,6 @@ fun LoginGate(onLogin: () -> Unit, content: @Composable () -> Unit) {
     when {
         auth is AuthState.LoggedIn -> content()
         refreshing -> LoadingBox()
-        else -> MessageBox("この機能を使うにはログインが必要です", "ログイン", onLogin)
+        else -> MessageBox("この機能を使うにはログインが必要です", "ログイン", onLogin, requestFocus = requestFocus)
     }
 }

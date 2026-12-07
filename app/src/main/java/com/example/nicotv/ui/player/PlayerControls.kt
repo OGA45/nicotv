@@ -204,7 +204,8 @@ fun NoticeLabel(text: String, modifier: Modifier = Modifier) {
 fun PlayerMenu(
     settings: CommentSettings,
     onSettingsChange: (CommentSettings) -> Unit,
-    loop: Boolean,
+    /** Loop playback row; null hides it (live / timeshift). */
+    loop: Boolean?,
     onLoopChange: (Boolean) -> Unit,
     qualities: List<VideoQuality>,
     currentQualityId: String?,
@@ -237,7 +238,7 @@ fun PlayerMenu(
             MenuRow("コメントの不透明度", CommentSettings.opacityLabel(settings.opacity)) {
                 onSettingsChange(settings.copy(opacity = cycle(CommentSettings.OPACITIES, settings.opacity)))
             }
-            MenuRow("ループ再生", if (loop) "ON" else "OFF") { onLoopChange(!loop) }
+            if (loop != null) MenuRow("ループ再生", if (loop) "ON" else "OFF") { onLoopChange(!loop) }
             Spacer(Modifier.height(12.dp))
             Text("画質", style = MaterialTheme.typography.titleMedium, color = Color(0xFFBBBBBB))
             for (q in qualities.sortedByDescending { it.qualityLevel }) {

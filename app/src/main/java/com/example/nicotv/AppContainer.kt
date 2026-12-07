@@ -4,6 +4,9 @@ import android.content.Context
 import com.example.nicotv.data.auth.AuthRepository
 import com.example.nicotv.data.auth.CookieStore
 import com.example.nicotv.data.auth.PrefsCookiePersistence
+import com.example.nicotv.data.live.LiveEndpoints
+import com.example.nicotv.data.live.LiveProgramRepository
+import com.example.nicotv.data.live.LiveRepository
 import com.example.nicotv.data.remote.NicoApi
 import com.example.nicotv.data.remote.NicoEndpoints
 import com.example.nicotv.data.repo.UserRepository
@@ -52,13 +55,18 @@ class AppContainer(context: Context) {
     val videoRepository by lazy { VideoRepository(api, authRepository) }
     val uploaderRepository by lazy { com.example.nicotv.data.repo.UploaderRepository(api) }
     val userRepository by lazy { UserRepository(api, onUnauthorized = authRepository::onUnauthorized) }
+    /** ニコニコ生放送 (watch page, WebSocket / NDGR clients derived from [okHttpClient]). */
+    val liveRepository by lazy { LiveRepository(okHttpClient) }
+    /** ニコ生 program lists (人気 / カテゴリ / 検索 / フォロー中 / タイムシフト予約). */
+    val liveProgramRepository by lazy { LiveProgramRepository(okHttpClient, onUnauthorized = authRepository::onUnauthorized) }
 
     private object NicoHeadersInterceptor : Interceptor {
         override fun intercept(chain: Interceptor.Chain): okhttp3.Response {
             val req = chain.request()
             val b = req.newBuilder()
             if (req.header("User-Agent") == null) b.header("User-Agent", NicoEndpoints.USER_AGENT)
-            if (NicoEndpoints.isApiHost(req.url.host)) {
+            // Live hosts use frontend id 9 (set per request where needed), never the video site's 6.
+            if (NicoEndpoints.isApiHost(req.url.host) && !LiveEndpoints.isLiveHost(req.url.host)) {
                 if (req.header(NicoEndpoints.HEADER_FRONTEND_ID) == null) {
                     b.header(NicoEndpoints.HEADER_FRONTEND_ID, NicoEndpoints.FRONTEND_ID)
                 }

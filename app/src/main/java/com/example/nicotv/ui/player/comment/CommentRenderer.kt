@@ -26,7 +26,7 @@ object CommentFont {
  * draws until `start > t`. On API 29+ with a hardware canvas each visible comment's glyphs (outline + fill) are
  * recorded ONCE into a pooled [RenderNode] when it enters the screen, and the node is just re-positioned every frame;
  * it is discarded (back to the pool) the first frame the comment is no longer visible. Elsewhere, text is drawn
- * directly.
+ * directly. Layouts with stable ids (streamed comments) keep their nodes across layout updates.
  */
 @SuppressLint("NewApi") // NodeCache is only instantiated on API 29+ (nodes == null otherwise)
 class CommentRenderer {
@@ -47,7 +47,15 @@ class CommentRenderer {
 
     fun draw(canvas: Canvas, layout: CommentLayout, t: Long, opacity: Float) {
         if (layout !== this.layout || opacity != this.opacity) {
-            nodes?.reset(layout.count)
+            val old = this.layout
+            if (old != null && opacity == this.opacity && old.ids != null && layout.ids != null &&
+                old.width == layout.width && old.height == layout.height
+            ) {
+                // Incremental update (streamed comments): keep the nodes of comments that are still placed.
+                nodes?.remap(old, layout)
+            } else {
+                nodes?.reset(layout.count)
+            }
             this.layout = layout
             this.opacity = opacity
         }
@@ -125,6 +133,32 @@ class CommentRenderer {
                 stamp.fill(0)
             }
             frame = 0
+        }
+
+        /**
+         * Moves the recorded nodes from [old]'s indices to [new]'s (matched by stable id); nodes of comments that are
+         * gone are recycled. Runs once per layout update (a few times per second at most), never per frame.
+         */
+        fun remap(old: CommentLayout, new: CommentLayout) {
+            val oldIds = old.ids ?: return reset(new.count)
+            val newNodeOf = arrayOfNulls<RenderNode>(new.count)
+            val newStamp = IntArray(new.count)
+            var kept = 0
+            for (k in 0 until liveCount) {
+                val oi = live[k]
+                val node = nodeOf.getOrNull(oi) ?: continue
+                val ni = new.indexOfId(oldIds[oi], old.start[oi])
+                if (ni >= 0 && newNodeOf[ni] == null) {
+                    newNodeOf[ni] = node
+                    newStamp[ni] = stamp[oi]
+                    live[kept++] = ni
+                } else {
+                    recycle(node)
+                }
+            }
+            liveCount = kept
+            nodeOf = newNodeOf
+            stamp = newStamp
         }
 
         fun beginFrame() {
