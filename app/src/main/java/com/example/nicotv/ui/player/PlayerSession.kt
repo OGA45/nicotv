@@ -246,6 +246,7 @@ class PlayerSession(
         resumeAtMs = pos
         phase = Phase.Error(
             when {
+                isDecoderInitFailure(error) -> DECODER_STUCK_MESSAGE
                 http != null -> "動画データを取得できませんでした（HTTP ${http.responseCode}）"
                 error.errorCode in NETWORK_ERRORS -> "ネットワークに接続できません"
                 else -> "再生できませんでした（${error.errorCodeName}）"

@@ -34,6 +34,8 @@ import com.example.nicotv.data.live.NdgrProto
 import com.example.nicotv.data.model.Comment
 import com.example.nicotv.ui.player.comment.CommentFeed
 import com.example.nicotv.ui.player.comment.CommentStream
+import com.example.nicotv.ui.player.DECODER_STUCK_MESSAGE
+import com.example.nicotv.ui.player.isDecoderInitFailure
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -470,6 +472,7 @@ class LivePlayerSession(
         stopWork()
         phase = Phase.Stopped(
             when {
+                isDecoderInitFailure(error) -> DECODER_STUCK_MESSAGE
                 http != null -> "映像を取得できませんでした（HTTP ${http.responseCode}）"
                 error.errorCode in NETWORK_ERRORS -> "ネットワークに接続できません"
                 else -> "再生できませんでした（${error.errorCodeName}）"
