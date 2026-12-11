@@ -3,11 +3,16 @@ package com.example.nicotv.ui.nav
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.nicotv.NicoTvApp
+import com.example.nicotv.ui.accounts.AccountPickerScreen
+import com.example.nicotv.ui.accounts.AccountsScreen
 import com.example.nicotv.ui.detail.DetailScreen
 import com.example.nicotv.ui.home.HomeScreen
 import com.example.nicotv.ui.library.HistoryScreen
@@ -25,20 +30,41 @@ import com.example.nicotv.data.model.OwnerType
 import com.example.nicotv.ui.settings.SettingsScreen
 
 @Composable
-fun NicoNavGraph() {
+fun NicoNavGraph(showPicker: Boolean) {
     val nav = rememberNavController()
+    val auth = (LocalContext.current.applicationContext as NicoTvApp).container.authRepository
     val openVideo: (String) -> Unit = { nav.navigate(Routes.detail(it)) }
     val openLogin: () -> Unit = { nav.navigate(Routes.LOGIN) }
+    // After the account changed: start over at home with an empty back stack, so no screen keeps the previous
+    // account's data.
+    val restartAtHome: () -> Unit = {
+        nav.navigate(Routes.HOME) {
+            popUpTo(nav.graph.id) { inclusive = true }
+            launchSingleTop = true
+        }
+    }
+
+    // Leaves the startup picker for home. Back from home exits the app (the picker is not kept).
+    val leavePicker: () -> Unit = {
+        nav.navigate(Routes.HOME) {
+            popUpTo(Routes.PICKER) { inclusive = true }
+            launchSingleTop = true
+        }
+    }
 
     // No transitions: the TV SoC is weak and animations only add dropped frames.
     NavHost(
         navController = nav,
-        startDestination = Routes.HOME,
+        // A restore keeps its saved back stack whatever this is; showPicker is false then.
+        startDestination = if (showPicker) Routes.PICKER else Routes.HOME,
         enterTransition = { EnterTransition.None },
         exitTransition = { ExitTransition.None },
         popEnterTransition = { EnterTransition.None },
         popExitTransition = { ExitTransition.None },
     ) {
+        composable(Routes.PICKER) {
+            AccountPickerScreen(onHome = leavePicker, onLogin = openLogin, onNoAccounts = leavePicker)
+        }
         composable(Routes.HOME) {
             MainScaffold(Routes.HOME, nav) { HomeScreen(onVideoClick = openVideo) }
         }
@@ -62,7 +88,12 @@ fun NicoNavGraph() {
             MainScaffold(Routes.WATCH_LATER, nav) { WatchLaterScreen(onVideoClick = openVideo, onLogin = openLogin) }
         }
         composable(Routes.SETTINGS) {
-            MainScaffold(Routes.SETTINGS, nav) { SettingsScreen(onLogin = openLogin) }
+            MainScaffold(Routes.SETTINGS, nav) {
+                SettingsScreen(onLogin = openLogin, onAccounts = { navigateToSection(nav, Routes.ACCOUNTS) })
+            }
+        }
+        composable(Routes.ACCOUNTS) {
+            MainScaffold(Routes.ACCOUNTS, nav) { AccountsScreen(onLogin = openLogin, onSwitched = restartAtHome) }
         }
         composable(
             Routes.MYLIST,
@@ -126,7 +157,25 @@ fun NicoNavGraph() {
             )
         }
         composable(Routes.LOGIN) {
-            LoginScreen(onLoggedIn = { nav.popBackStack() }, onBack = { nav.popBackStack() })
+            // The active account when this screen opened ("" = none). Taken whatever the auth state is: an expired
+            // or not-yet-verified account may still have its data in screens on the back stack.
+            val before = rememberSaveable { auth.accounts.value?.activeId.orEmpty() }
+            LoginScreen(
+                onLoggedIn = {
+                    // The active account changed: restart at home, so no ViewModel keeps the previous account's
+                    // data. No account before (or the same one again): back to where the user came from
+                    // (LoginGate re-renders).
+                    val after = auth.accounts.value?.activeId.orEmpty()
+                    val fromPicker = nav.previousBackStackEntry?.destination?.route == Routes.PICKER
+                    when {
+                        // Opened from the startup picker: always end at home, never back on the picker.
+                        fromPicker -> leavePicker()
+                        before.isNotEmpty() && after != before -> restartAtHome()
+                        else -> nav.popBackStack()
+                    }
+                },
+                onBack = { nav.popBackStack() },
+            )
         }
     }
 }

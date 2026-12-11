@@ -197,5 +197,10 @@ sealed interface SearchQuery {
 
 sealed interface AuthState {
     data object LoggedOut : AuthState
-    data class LoggedIn(val userId: String, val nickname: String, val isPremium: Boolean) : AuthState
+    data class LoggedIn(
+        val userId: String,
+        val nickname: String,
+        val isPremium: Boolean,
+        val iconUrl: String? = null,
+    ) : AuthState
 }

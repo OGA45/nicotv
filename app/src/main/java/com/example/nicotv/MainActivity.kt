@@ -9,7 +9,8 @@ import com.example.nicotv.ui.NicoTvRoot
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { NicoTvRoot() }
+        // The account picker only on a fresh launch; a restore from saved state brings back its own back stack.
+        setContent { NicoTvRoot(showPicker = savedInstanceState == null) }
     }
 
     override fun onStart() {

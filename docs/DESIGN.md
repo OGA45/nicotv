@@ -50,8 +50,9 @@ app/src/main/java/com/example/nicotv/
     remote/NicoApi.kt          [A] HTTP 呼び出し（suspend 関数）
     remote/dto/*.kt            [A] JSON DTO
     model/*.kt                 [A] UI 向けドメインモデル（VideoSummary, WatchData, Comment など）
-    auth/CookieStore.kt        [A] 永続 CookieJar（DataStore バックエンド）
-    auth/AuthRepository.kt     [A] ログイン状態・user_session の保存/取得/ログアウト
+    auth/CookieStore.kt        [A] CookieJar（アカウントごとの保存先に切り替える。ログアウト中はメモリだけ）
+    auth/AccountStore.kt       [A] アカウント一覧の保存・旧版からの移行（SharedPreferences）
+    auth/AuthRepository.kt     [A] ログイン状態・アカウントの追加/切り替え/削除・セッションの確認
     repo/*.kt                  [A] VideoRepository, UserRepository など
     live/                      [L] ニコニコ生放送（Android に依存しない純粋な JVM コード）
       LiveEndpoints.kt             URL・ヘッダー（frontend_id 9）・ライブ用ホストの判定
@@ -64,6 +65,7 @@ app/src/main/java/com/example/nicotv/
   diag/                        [D] 再生診断ジャーナル（外部ストレージの追記テキスト）と、システムログ（logcat）の保存。`Diag.log(…)` は純 JVM（`data/live` からも使える）
   ui/
     NicoTvRoot.kt, nav/, theme/, home/, search/, library/, detail/, uploader/, components/   [B1: UI]
+    accounts/                  「アカウント」画面（一覧・切り替え・追加・ログアウト）
     player/                    [B2: プレイヤー + コメント描画]
     live/player/               [L] 生放送・タイムシフトのプレイヤー（LiveWatchScreen, LivePlayerSession, LiveClock）
     login/                     [B3: ログイン画面]
@@ -82,7 +84,7 @@ app/src/main/java/com/example/nicotv/
 @Composable fun LiveWatchScreen(programId: String, onBack: () -> Unit)
 ```
 
-ルート（`ui/nav/Routes.kt`）: `home` / `search` / `history` / `mylists` / `mylist/{id}` / `watchLater` / `settings` / `detail/{videoId}` / `player/{videoId}` / `login` / `uploader/{type}/{id}` / `tag/{tag}` / **`live/{programId}`**（`lv…`。`LiveEndpoints.isValidProgramId` で検査）。
+ルート（`ui/nav/Routes.kt`）: `accountPicker`（起動時。下記） / `home` / `search` / `history` / `mylists` / `mylist/{id}` / `watchLater` / `settings` / `accounts` / `detail/{videoId}` / `player/{videoId}` / `login` / `uploader/{type}/{id}` / `tag/{tag}` / **`live/{programId}`**（`lv…`。`LiveEndpoints.isValidProgramId` で検査）。
 番組は「ニコ生」ホームの一覧から開く（外部から番組を開く入口は設けない）。
 各画面は `LocalContext.current.applicationContext as NicoTvApp` から `container` を取得して Repository を使う（ViewModel の生成も各画面の中で行う）。
 
@@ -131,10 +133,31 @@ User-Agent は一般的なブラウザ UA を使う。ログイン中は Cookie 
    ページが `www.nicovideo.jp` に遷移したら `CookieManager.getInstance().getCookie("https://www.nicovideo.jp")` から `user_session` を取り出し、AuthRepository に保存する。
 2. **予備方式**: TV のアプリが LAN 内で小さな HTTP サーバー（`ServerSocket`、ポート 8080 前後）を立て、TV 画面に `http://<TVのIP>:8080` と QR コードを表示する。
    スマホや PC のブラウザから `user_session` を貼り付けて送信する。
-3. ログアウト: Cookie を削除し、WebView の CookieManager もクリアする。
+3. ログアウト: そのアカウントの Cookie を削除し、WebView の CookieManager もクリアする（「アカウント」画面。下記）。
+
+## アカウント（複数ログイン）
+TV 1 台に最大 8 アカウント（`AccountStore.MAX_ACCOUNTS`）。
+- **保存**（すべて SharedPreferences）
+  - `nicotv_accounts` の `accounts_v1`: JSON `{"accounts":[{localId, userId, nickname, isPremium, iconUrl, needsLogin}], "activeId"}`。`localId` は端末で生成する ID（保存がネットワークに依存しない）。プロフィールは最後に成功した `/users/me` のキャッシュ（不明なら空）。
+  - `nicotv_cookies` の `cookies_acct_<localId>`: アカウントごとの Cookie（`CookieStore` の保存形式そのまま）。メタデータが正で、どのアカウントからも参照されない `cookies_acct_*` は次の読み込みで消す（Cookie → メタデータの順に書くので、途中で落ちたときの残骸）。メタデータが読めない・ないときは捨てずに、残っている Cookie から一覧を作り直す。
+  - ログアウト中（`activeId` なし）はメモリだけのゲスト用 Cookie。
+- **旧版からの移行**（`AccountStore.load`。初回のアクセス時に IO スレッドで。通信なし）: メタデータがなく、旧キー `nicotv_cookies` / `cookies_v1` に期限内の `user_session` があれば、1. `cookies_acct_legacy` へコピー（commit）→ 2. そのアカウント（`localId = legacy`、ユーザー ID・名前は空）を `activeId` にしたメタデータを書く（commit）→ 3. その後で `cookies_v1` を消す（commit）。どこで落ちても次の起動で収束する（2 の前ならコピーからやり直す。ID が固定なので同じキーに上書き。2 の後なら残った `cookies_v1` を消すだけ）。セッションのない旧データは消すだけ。プロフィールは起動時の `refresh()` で埋まる。
+  - 旧版を上書きインストールしてログインし、また新版に戻したとき（メタデータがあるのに `cookies_v1` に、どのアカウントも持っていないセッションがある）: 1. `legacy` アカウント（あれば置き換え、なければ追加。プロフィールは不明に戻す）を使用中にしたメタデータ（commit）→ 2. `cookies_acct_legacy`（commit）→ 3. `cookies_v1` を消す（commit）。途中で落ちたら次の起動でやり直す。8 件埋まっていれば `cookies_v1` は消さずに残す。同じユーザーの重複は `refresh()` でまとめる。
+- **CookieStore**: インスタンスは 1 つ（OkHttpClient・Media3・Coil が共有）。`switchTo(保存先 | null)` でロックの中で切り替え、メモリ上の Cookie と `sessionCookies`（`dlive_bid`）を捨てて新しい保存先から読み直す。`switchTo` のたびに `generation` が増える。共有クライアントの `CookieGenerationGuard`（アプリケーションインターセプターでリクエストに世代を付け、ネットワークインターセプターで比べる）は、切り替え前に出したリクエストの応答から `Set-Cookie` を外す（新しいアカウントの Cookie に入らないように。WebSocket はネットワークインターセプターを通らないので対象外）。最初の保存先は `resolveInitial`（アカウント一覧の読み込み＝移行を含む）で決まり、起動時の `preload()`（IO）で走る。
+- **ログイン（追加）**: `AuthRepository.login(userSession)`。使用中の Cookie には触らず、その `user_session` だけを入れた一時的な `CookieStore` と `okHttpClient.newBuilder().cookieJar(一時)` で `/users/me` を確認する（`fetchProfile` として注入。テストではネットワークなし）。失敗（401 など）は例外を投げるだけで、使用中のアカウントは変わらない。成功したら、同じ userId のアカウントがあればその Cookie を確認済みのもので置き換えて `needsLogin` を消し、なければ追加（9 件目は `NicoException.AccountLimit`）。そのアカウントを使用中にする。応答が読めず userId が空なら新しいアカウント扱い。
+- **切り替え**: `activeId` を書いて（commit）CookieStore を切り替え、キャッシュのプロフィールからすぐ `LoggedIn` を出す（`needsLogin` なら `LoggedOut`）。そのあと裏で `refresh()` し、成功したらプロフィールを更新する。通信に失敗したら `LoggedIn` のまま。
+- **確認（`refresh`）**: 送るのは確認対象の `user_session` だけ（一時 CookieStore）。結果を反映するのは、使用中のアカウントとセッションがその間に変わっていないときだけ。401 なら使用中の Cookie から `user_session` を消し、アカウントに `needsLogin` を付けて `LoggedOut`（一覧には残す）。`onUnauthorized()`（ログイン必須 API の 401）は何も消さず、`appScope` で `refresh()` するだけ（切り替え前のアカウントで出したリクエストの遅れた 401 で、新しいアカウントが消えないように）。ほかのアカウントと同じ userId だと分かったら、重複したほうを消す。
+- **削除**（各アカウントの「ログアウト」）: Cookie とメタデータを消す。使用中だったらゲストの Cookie に切り替えて `LoggedOut`（ほかのアカウントには自動で切り替えない）。UI は WebView の CookieManager も消す。
+- **画面**: ルート `accounts`（`ui/accounts/AccountsScreen.kt`、MainScaffold の中、タイトル「アカウント」）。1 行に アイコン（`Avatar`）・名前（不明なら「確認中…」）・「プレミアム会員」/「一般会員」・状態（「使用中」/「再ログインが必要」）と、行とは別の「ログアウト」ボタン（確認ダイアログ「<名前> をこのテレビからログアウトしますか？」、初期フォーカスはキャンセル）。使用中でない行を選ぶと切り替え、`needsLogin` の行はログイン画面へ。一覧の下に「アカウントを追加」（→ `login`）。初期フォーカスは使用中のアカウントの行（ログアウトボタンには置かない）。アカウントがなければ「ログインしていません」と「ログイン」。
+  - ドロワーのいちばん上に今のアカウント（アイコンと名前、ログアウト中は人のアイコンと「ログイン」）。選ぶと `accounts`。
+  - 設定は「アカウント: <名前>」（または「ログインしていません」）と「アカウントの切り替え・追加」（アカウントがなければ「ログイン」）ボタン 1 つ。初期フォーカスはこのボタン。
+  - 切り替えたあと、または別のアカウントでログインして使用中のアカウントが変わったあとは、`popUpTo(nav.graph.id) { inclusive = true }` でバックスタックを空にしてホームから始める（前のアカウントのデータを持つ ViewModel を残さない）。比べるのは認証状態ではなく使用中のアカウント（期限切れ・未確認のアカウントでも、前の画面がそのデータを持っているため）。使用中のアカウントがなかったときのログインは従来どおり元の画面へ戻る（`LoginGate` が描き直す）。
+- **起動時の選択画面**（ルート `accountPicker`、`ui/accounts/AccountPickerScreen.kt`、ドロワーなしの全画面）: `MainActivity.onCreate` で `savedInstanceState == null`（コールドスタート、または Back で終了したあとの起動）のときだけ `NicoNavGraph(showPicker = true)` の開始ルートにする。Home から戻っただけ（再開）や状態の復元では出ない（復元ではバックスタックが保存されたまま戻るので、通過済みの選択画面は現れない）。一覧は IO で読むので、`accounts` が null の間は何も描かない（スピナーなし）。読めたあと、0 件なら `popUpTo(accountPicker) { inclusive = true }` でホームへ、1 件以上なら「アカウントを選んでください」と大きなカードの横並び（`LazyRow`。アイコン 120dp・名前（不明なら「確認中…」）・「プレミアム会員」/「一般会員」、`needsLogin` は「再ログインが必要」）と最後の「アカウントを追加」カード。初期フォーカスは使用中のアカウント、なければ先頭。使用中を選ぶ → ホーム、別のアカウント → `switchTo` のあとホーム（どちらも `popUpTo(accountPicker) { inclusive = true }` なので、ホームで Back するとアプリが終わる）、`needsLogin` と「アカウントを追加」→ `login`。選択画面で Back するとアプリが終わる（開始ルートなのでそのまま Activity が終了）。選択画面から開いたログインは、成功すると（同じアカウント・前のアカウントなしでも）必ずホームへ（`login` の直前のバックスタックが `accountPicker` かで判定）。
+- 検索履歴とプレイヤーの設定はアカウント間で共通。リポジトリにアカウントごとのキャッシュはない。
+- 診断ジャーナルには `ACCOUNT_MIGRATED` / `ACCOUNT_ADD` / `ACCOUNT_RELOGIN` / `ACCOUNT_SWITCH` / `ACCOUNT_REMOVE` / `ACCOUNT_EXPIRED` だけを書く（ID・名前・Cookie は書かない）。
 
 ## UI（B1）
-- 左側にナビゲーションドロワー（tv-material `NavigationDrawer`）: ホーム / 検索 / ニコ生 / 履歴 / マイリスト / あとで見る / 設定（ログイン・ログアウト）
+- 左側にナビゲーションドロワー（tv-material `NavigationDrawer`）: 今のアカウント（→ アカウント画面）/ ホーム / 検索 / ニコ生 / 履歴 / マイリスト / あとで見る / 設定
 - ホーム: ランキング（総合 24 時間、総合毎時、主要ジャンル数個）をジャンルごとに横スクロールの行で表示
 - 動画カード: サムネイル、タイトル、再生数、コメント数、長さ、投稿日
 - 動画詳細: タイトル、投稿者（アイコン＋名前のボタン → 投稿者ページ。投稿者不明ならボタンなし）、説明文（HTML を除去）、統計、「再生」ボタン（初期フォーカス）→ PlayerScreen、タグ（全件を横スクロールの `LazyRow` のフォーカス可能なチップにして、再生ボタンの下に置く。決定でタグ検索へ）。別画面から戻ったときは、直前にフォーカスしていた要素（再生 / 投稿者 / タグ）にフォーカスを戻す。

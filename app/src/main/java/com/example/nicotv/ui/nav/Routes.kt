@@ -4,6 +4,8 @@ import android.net.Uri
 import com.example.nicotv.data.model.OwnerType
 
 object Routes {
+    /** Startup account picker (start destination on a fresh launch with accounts saved; see NicoNavGraph). */
+    const val PICKER = "accountPicker"
     const val HOME = "home"
     const val SEARCH = "search"
     /** ニコニコ生放送 home (program lists). A main section of the nav rail. */
@@ -13,6 +15,8 @@ object Routes {
     const val MYLIST = "mylist/{id}"
     const val WATCH_LATER = "watchLater"
     const val SETTINGS = "settings"
+    /** Accounts on this TV (switch / add / log out). Opened from the drawer's account item and from settings. */
+    const val ACCOUNTS = "accounts"
     const val DETAIL = "detail/{videoId}"
     const val PLAYER = "player/{videoId}"
     const val LOGIN = "login"

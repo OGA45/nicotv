@@ -3,6 +3,7 @@ package com.example.nicotv.data
 import com.example.nicotv.data.auth.CookieStore
 import com.example.nicotv.data.remote.NicoApi
 import com.example.nicotv.data.remote.NicoEndpoints
+import com.example.nicotv.data.remote.dto.toProfile
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -21,6 +22,15 @@ import java.util.concurrent.TimeUnit
  * NicoApi + in-memory CookieStore, mirroring AppContainer's client setup.
  */
 class LiveApiTest {
+
+    /** Guest only: no accounts are ever stored. */
+    private class MemKv : com.example.nicotv.data.auth.KeyValueStore {
+        private val map = HashMap<String, String>()
+        override fun get(key: String) = map[key]
+        override fun keys() = map.keys.toSet()
+        override fun commit(key: String, value: String?): Boolean { apply(key, value); return true }
+        override fun apply(key: String, value: String?) { if (value == null) map.remove(key) else map[key] = value }
+    }
 
     private lateinit var cookies: CookieStore
     private lateinit var api: NicoApi
@@ -45,7 +55,12 @@ class LiveApiTest {
             }
             .build()
         api = NicoApi(client)
-        val auth = com.example.nicotv.data.auth.AuthRepository(api, cookies)
+        val auth = com.example.nicotv.data.auth.AuthRepository(
+            cookieStore = cookies,
+            accountStore = com.example.nicotv.data.auth.AccountStore(MemKv(), MemKv()),
+            fetchProfile = { jar -> NicoApi(client.newBuilder().cookieJar(jar).build()).me().data?.toProfile() },
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default),
+        )
         videos = com.example.nicotv.data.repo.VideoRepository(api, auth)
     }
 

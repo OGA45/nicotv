@@ -1,14 +1,17 @@
 package com.example.nicotv
 
 import android.content.Context
+import com.example.nicotv.data.auth.AccountStore
 import com.example.nicotv.data.auth.AuthRepository
+import com.example.nicotv.data.auth.CookieGenerationGuard
 import com.example.nicotv.data.auth.CookieStore
-import com.example.nicotv.data.auth.PrefsCookiePersistence
+import com.example.nicotv.data.auth.PrefsKeyValueStore
 import com.example.nicotv.data.live.LiveEndpoints
 import com.example.nicotv.data.live.LiveProgramRepository
 import com.example.nicotv.data.live.LiveRepository
 import com.example.nicotv.data.remote.NicoApi
 import com.example.nicotv.data.remote.NicoEndpoints
+import com.example.nicotv.data.remote.dto.toProfile
 import com.example.nicotv.data.repo.UserRepository
 import com.example.nicotv.data.repo.VideoRepository
 import com.example.nicotv.diag.Diag
@@ -38,9 +41,19 @@ class AppContainer(context: Context) {
     /** System-log snapshots (`logcat -d` into the diag folder; needs READ_LOGS granted from a PC). */
     val logSnapshots = LogSnapshotter(context)
 
-    /** Persistent cookie jar (user_session, domand_bid, nicosid, ...). */
-    val cookieStore = CookieStore(PrefsCookiePersistence(context)).also { store ->
-        // Load persisted cookies off the main thread; any early access just blocks on the same lock.
+    /** Accounts on this TV: metadata in `nicotv_accounts`, one cookie jar per account in `nicotv_cookies`. */
+    val accountStore = AccountStore(
+        metaKv = PrefsKeyValueStore(context, AccountStore.META_PREFS),
+        jarKv = PrefsKeyValueStore(context, AccountStore.COOKIE_PREFS),
+    )
+
+    /**
+     * THE cookie jar (user_session, domand_bid, nicosid, ...), pointed at the active account's storage (memory-only
+     * guest jar when logged out). AuthRepository switches it between accounts.
+     */
+    val cookieStore = CookieStore(resolveInitial = { accountStore.load().activeId?.let(accountStore::jar) }).also { store ->
+        // Load the account list (first start of this version: migrate) and the cookies off the main thread; any early
+        // access just blocks on the same lock.
         appScope.launch(Dispatchers.IO) { store.preload() }
     }
 
@@ -57,11 +70,24 @@ class AppContainer(context: Context) {
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .addInterceptor(NicoHeadersInterceptor)
+        // Set-Cookie of a request that started before an account switch never reaches the new account's jar.
+        .addInterceptor(cookieGuard.tagger)
+        .addNetworkInterceptor(cookieGuard.guard)
         .build()
+
+    private val cookieGuard by lazy { CookieGenerationGuard(cookieStore) }
 
     val api by lazy { NicoApi(okHttpClient) }
 
-    val authRepository by lazy { AuthRepository(api, cookieStore) }
+    val authRepository by lazy {
+        AuthRepository(
+            cookieStore = cookieStore,
+            accountStore = accountStore,
+            // /users/me with a given jar (login verification uses a temporary one, never the active account's).
+            fetchProfile = { jar -> NicoApi(okHttpClient.newBuilder().cookieJar(jar).build()).me().data?.toProfile() },
+            scope = appScope,
+        )
+    }
     val videoRepository by lazy { VideoRepository(api, authRepository) }
     val uploaderRepository by lazy { com.example.nicotv.data.repo.UploaderRepository(api) }
     val userRepository by lazy { UserRepository(api, onUnauthorized = authRepository::onUnauthorized) }

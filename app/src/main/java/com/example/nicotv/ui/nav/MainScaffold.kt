@@ -8,14 +8,18 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,14 +27,18 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.DrawerValue
 import androidx.tv.material3.Icon
 import androidx.tv.material3.NavigationDrawer
 import androidx.tv.material3.NavigationDrawerItem
+import androidx.tv.material3.NavigationDrawerScope
 import androidx.tv.material3.Text
 import androidx.tv.material3.rememberDrawerState
 import androidx.navigation.NavController
+import com.example.nicotv.NicoTvApp
+import com.example.nicotv.ui.components.Avatar
 
 private data class Section(val route: String, val label: String, val icon: ImageVector)
 
@@ -45,8 +53,8 @@ private val sections = listOf(
 )
 
 /**
- * Left drawer around a main section. Back: content focused -> focus the drawer; drawer focused -> go home,
- * or finish the activity when already on home.
+ * Left drawer around a main section, with the current account on top (opens 「アカウント」). Back: content
+ * focused -> focus the drawer; drawer focused -> go home, or finish the activity when already on home.
  */
 @Composable
 fun MainScaffold(selected: String, nav: NavController, content: @Composable () -> Unit) {
@@ -69,6 +77,11 @@ fun MainScaffold(selected: String, nav: NavController, content: @Composable () -
                 Modifier.fillMaxHeight().padding(horizontal = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
             ) {
+                AccountItem(
+                    selected = selected == Routes.ACCOUNTS,
+                    onClick = { if (selected != Routes.ACCOUNTS) navigateToSection(nav, Routes.ACCOUNTS) },
+                    modifier = if (selected == Routes.ACCOUNTS) Modifier.focusRequester(selectedRequester) else Modifier,
+                )
                 sections.forEach { s ->
                     NavigationDrawerItem(
                         selected = s.route == selected,
@@ -84,7 +97,29 @@ fun MainScaffold(selected: String, nav: NavController, content: @Composable () -
     }
 }
 
-private fun navigateToSection(nav: NavController, route: String) {
+/** The current account at the top of the drawer (avatar + name, or 「ログイン」 when logged out); opens 「アカウント」. */
+@Composable
+private fun NavigationDrawerScope.AccountItem(selected: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    val container = (LocalContext.current.applicationContext as NicoTvApp).container
+    val accounts by container.authRepository.accounts.collectAsState()
+    val active = accounts?.active
+    NavigationDrawerItem(
+        selected = selected,
+        onClick = onClick,
+        leadingContent = {
+            if (active?.iconUrl != null) {
+                Avatar(active.iconUrl, size = 24.dp)
+            } else {
+                Icon(if (active != null) Icons.Default.AccountCircle else Icons.Default.Person, contentDescription = null)
+            }
+        },
+        modifier = modifier,
+    ) {
+        Text(active?.let { it.nickname.ifEmpty { "確認中…" } } ?: "ログイン", maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+internal fun navigateToSection(nav: NavController, route: String) {
     nav.navigate(route) {
         popUpTo(Routes.HOME)
         launchSingleTop = true

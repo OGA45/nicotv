@@ -16,6 +16,10 @@ sealed class NicoException(message: String, cause: Throwable? = null) : Exceptio
     /** The response could not be parsed (schema drift). */
     class Parse(cause: Throwable) : NicoException("データの形式が想定と異なります（APIが変更された可能性があります）", cause)
 
+    /** Adding one more account would exceed the per-TV limit ([max]). */
+    class AccountLimit(val max: Int) :
+        NicoException("このテレビに登録できるアカウントは $max 件までです。不要なアカウントをログアウトしてから追加してください")
+
     /** The video cannot be played. [reasonCode] is niconico's code (PREMIUM_ONLY, PPV_VIDEO, ...). */
     class VideoUnavailable(val reasonCode: String) : NicoException(describeWatchReason(reasonCode))
 

@@ -99,8 +99,9 @@ fun WebLoginScreen(onLoggedIn: () -> Unit, onBack: () -> Unit) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NicoException) {
-                // Only a rejected session is remembered as bad; network errors may retry on the next page event.
-                if (e is NicoException.Unauthorized) state.failedValues += value
+                // Only a rejected session (or one there is no room for) is remembered as bad; network errors may
+                // retry on the next page event.
+                if (e is NicoException.Unauthorized || e is NicoException.AccountLimit) state.failedValues += value
                 error = "ログインの確認に失敗しました: ${e.message}"
                 status = "ページ上でログインをやり直してください"
             } finally {

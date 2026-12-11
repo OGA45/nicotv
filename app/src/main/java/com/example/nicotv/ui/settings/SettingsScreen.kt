@@ -1,6 +1,5 @@
 package com.example.nicotv.ui.settings
 
-import android.webkit.CookieManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,7 +24,6 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.example.nicotv.BuildConfig
 import com.example.nicotv.NicoTvApp
-import com.example.nicotv.data.model.AuthState
 import com.example.nicotv.diag.LogSnapshotter
 import com.example.nicotv.ui.components.ScreenTitle
 import kotlinx.coroutines.Dispatchers
@@ -36,32 +34,31 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun SettingsScreen(onLogin: () -> Unit) {
+fun SettingsScreen(onLogin: () -> Unit, onAccounts: () -> Unit) {
     val container = (LocalContext.current.applicationContext as NicoTvApp).container
-    val auth by container.authRepository.state.collectAsState()
+    val accounts by container.authRepository.accounts.collectAsState()
     val fr = remember { FocusRequester() }
-    LaunchedEffect(Unit) { container.authRepository.ensureChecked() }
-    LaunchedEffect(auth) { runCatching { fr.requestFocus() } }
+    LaunchedEffect(Unit) {
+        container.authRepository.loadAccounts()
+        container.authRepository.ensureChecked()
+    }
+    // Initial focus on the account button (once: never jump back to it from the diagnostics below).
+    LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
     val cs = MaterialTheme.colorScheme
+    val list = accounts
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         ScreenTitle("設定")
-        when (val a = auth) {
-            is AuthState.LoggedIn -> {
-                Text("ログイン中: ${a.nickname.ifEmpty { a.userId }}")
-                Text(if (a.isPremium) "プレミアム会員" else "一般会員", color = cs.onSurfaceVariant)
-                Button(
-                    onClick = {
-                        container.authRepository.logout()
-                        runCatching { CookieManager.getInstance().apply { removeAllCookies(null); flush() } }
-                    },
-                    modifier = Modifier.focusRequester(fr),
-                ) { Text("ログアウト") }
-            }
-            AuthState.LoggedOut -> {
-                Text("ログインしていません", color = cs.onSurfaceVariant)
-                Button(onClick = onLogin, modifier = Modifier.focusRequester(fr)) { Text("ログイン") }
-            }
+        val active = list?.active
+        when {
+            active != null -> Text(
+                "アカウント: ${active.nickname.ifEmpty { "確認中…" }}" + if (active.needsLogin) "（再ログインが必要）" else "",
+            )
+            else -> Text("ログインしていません", color = cs.onSurfaceVariant)
+        }
+        val hasAccounts = list?.accounts?.isNotEmpty() == true
+        Button(onClick = if (hasAccounts) onAccounts else onLogin, modifier = Modifier.focusRequester(fr)) {
+            Text(if (hasAccounts) "アカウントの切り替え・追加" else "ログイン")
         }
         DiagnosticsSection(container.logSnapshots)
         Text("バージョン ${BuildConfig.VERSION_NAME}", color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
